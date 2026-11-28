@@ -1,16 +1,12 @@
-"""Market-research-driven negotiation agent prototype."""
+"""Tool-calling eBay negotiation agent prototype."""
 
-from .agent import NegotiationAgent
-from .market import DealAssessment, MarketSummary, evaluate_deal, summarize_market
 from .models import Listing, NegotiationEvent, NegotiationState
+from .tool_agent import ToolCallingNegotiationAgent, ToolAgentResult
 
 __all__ = [
-    "DealAssessment",
     "Listing",
-    "MarketSummary",
-    "NegotiationAgent",
     "NegotiationEvent",
     "NegotiationState",
-    "evaluate_deal",
-    "summarize_market",
+    "ToolAgentResult",
+    "ToolCallingNegotiationAgent",
 ]

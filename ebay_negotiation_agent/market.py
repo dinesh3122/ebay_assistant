@@ -1,8 +1,8 @@
-"""Deterministic market research shared by the pipeline and agent."""
+"""Deterministic market statistics and offer evaluation."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from math import sqrt
 from statistics import median
 
@@ -11,8 +11,6 @@ from .models import Listing
 
 def _percentile(values: list[float], fraction: float) -> float:
     ordered = sorted(values)
-    if len(ordered) == 1:
-        return ordered[0]
     position = (len(ordered) - 1) * fraction
     lower = int(position)
     upper = min(lower + 1, len(ordered) - 1)
@@ -31,6 +29,9 @@ class MarketSummary:
     first_quartile: float
     third_quartile: float
 
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
 
 @dataclass(frozen=True)
 class DealAssessment:
@@ -44,6 +45,9 @@ class DealAssessment:
     budget_status: str
     recommendation: str
     confidence: float
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
 
 
 def summarize_market(listings: list[Listing]) -> MarketSummary:
@@ -70,28 +74,16 @@ def evaluate_deal(
     budget_ceiling: float,
     quality_score: int = 100,
 ) -> DealAssessment:
-    """Evaluate price value separately from listing quality.
-
-    ``quality_score`` is supplied by the listing-risk evaluator. A score of 75
-    or higher is eligible for the product pipeline, but it is not a deal score.
-    The final deal score combines the price score and quality score.
-    """
+    """Score price value independently from listing quality."""
 
     summary = summarize_market(listings)
     prices = sorted(listing.total_price for listing in listings)
-    below_or_equal = sum(price <= proposed_price for price in prices)
-    percentile = below_or_equal / len(prices)
+    percentile = sum(price <= proposed_price for price in prices) / len(prices)
     discount = (summary.median_price - proposed_price) / summary.median_price
-
-    # Lower prices have higher value scores. Quality is applied separately so a
-    # cheap but risky listing cannot look like a great deal by price alone.
     price_score = round(max(0, min(100, 100 * (1 - percentile))))
     normalized_quality = max(0, min(100, int(quality_score)))
     deal_score = round(price_score * normalized_quality / 100)
-    if proposed_price > budget_ceiling:
-        budget_status = "OVER_BUDGET"
-    else:
-        budget_status = "WITHIN_BUDGET"
+    budget_status = "OVER_BUDGET" if proposed_price > budget_ceiling else "WITHIN_BUDGET"
 
     if deal_score >= 85 and budget_status == "WITHIN_BUDGET":
         recommendation = "excellent_deal"
@@ -102,7 +94,6 @@ def evaluate_deal(
     else:
         recommendation = "weak_deal"
 
-    confidence = min(0.98, 0.55 + min(summary.sample_size, 20) / 100)
     return DealAssessment(
         proposed_price=round(proposed_price, 2),
         market_median=summary.median_price,
@@ -113,5 +104,5 @@ def evaluate_deal(
         deal_score=deal_score,
         budget_status=budget_status,
         recommendation=recommendation,
-        confidence=round(confidence, 2),
+        confidence=round(min(0.98, 0.55 + min(len(prices), 20) / 100), 2),
     )

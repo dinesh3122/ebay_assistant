@@ -1,4 +1,4 @@
-"""Twenty mocked comparable listings for local development and tests."""
+"""Twenty mocked comparable listings."""
 
 from .models import Listing
 
@@ -28,6 +28,4 @@ MOCK_LISTINGS = [
 
 
 def get_mock_listings() -> list[Listing]:
-    """Return a fresh list so callers cannot mutate the fixture."""
-
     return list(MOCK_LISTINGS)

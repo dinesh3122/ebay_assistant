@@ -1,4 +1,4 @@
-"""Shared domain models for the negotiation prototype."""
+"""Core data models for the negotiation agent."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ from typing import Any
 
 @dataclass(frozen=True)
 class Listing:
-    """A normalized eBay-like listing used by the domain layer."""
-
     item_id: str
     title: str
     price: float
@@ -35,8 +33,6 @@ class NegotiationState(str, Enum):
 
 @dataclass(frozen=True)
 class NegotiationEvent:
-    """An immutable entry in the negotiation audit trail."""
-
     actor: str
     event_type: str
     message: str
