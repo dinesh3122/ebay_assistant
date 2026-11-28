@@ -1,51 +1,41 @@
-# eBay Negotiation Agent
+# Tool-Calling eBay Negotiation Agent
 
-A dependency-free prototype of a market-research-driven buyer agent. It uses
-mock eBay listings, deterministic market statistics, and a replaceable seller
-model interface to demonstrate negotiation, approval escalation, and complete
-conversation history.
+This is a fresh prototype of a buyer-side negotiation agent. The LLM plans by
+calling tools; ordinary Python code owns the market calculations, negotiation
+state, audit log, and price guardrails.
 
-## Run the demo
+## Setup
+
+From the repository root:
 
 ```bash
-python3 -m ebay_negotiation_agent.demo
+pip install -r requirements.txt
+cp ebay_negotiation_agent/.env.example .env
 ```
 
-To respond manually as the seller:
+Set `OPENAI_API_KEY` in `.env`. The default model is `gpt-4o-mini`.
+
+## Run
+
+Use the interactive seller:
 
 ```bash
 python3 -m ebay_negotiation_agent.demo --seller human
 ```
 
-In human-seller mode, respond to each buyer offer with `a` to accept, `c` to
-counter, or `d` to decline. If your counteroffer exceeds the buyer's ceiling,
-the demo exposes the buyer approval step so you can test acceptance, budget
-escalation, or rejection.
-
-To use the OpenAI buyer model with a human seller:
+Use the scripted seller for repeatable behavior:
 
 ```bash
-python3 -m ebay_negotiation_agent.demo --seller human --buyer llm
+python3 -m ebay_negotiation_agent.demo --seller mock
 ```
 
-Install the optional SDK and configure a local environment file first:
+The agent does not automatically reject a seller counteroffer above the
+buyer's ceiling. It stores the counteroffer as an active negotiation signal and
+can continue sending lower offers within the ceiling. It cannot accept a price
+above the ceiling unless the user explicitly increases the ceiling.
 
-```bash
-pip install -r ebay_negotiation_agent/requirements.txt
-cp ebay_negotiation_agent/.env.example .env
-```
+## Tool groups
 
-The default model is `gpt-4o-mini`. The LLM only proposes an action in
-structured JSON. The deterministic agent still enforces the budget ceiling,
-60% minimum offer, maximum offer count, and user-approval states.
-
-## Run tests
-
-```bash
-python3 -m unittest discover -s ebay_negotiation_agent/tests -v
-```
-
-The seller model is intentionally replaceable. `MockSellerModel` and
-`InteractiveSellerModel` both implement the `SellerModel` protocol. A
-production adapter can call another LLM through that same interface while
-preserving the agent, market-analysis, and approval-policy code.
+Read tools retrieve state, market statistics, deal assessments, history, and
+seller signals. Action tools send offers, accept eligible counters, ask the
+user for input, record strategy notes, and close the simulation.
