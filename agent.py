@@ -138,6 +138,15 @@ class NegotiationAgent:
         self.state = NegotiationState.ACCEPTED
         return AgentResult(self.state, f"Budget updated to ${new_ceiling:.2f}; counteroffer of ${counter:.2f} accepted.", self._last_assessment)
 
+    def decline_counter(self) -> AgentResult:
+        """Decline a pending seller counteroffer after user escalation."""
+
+        if self.state != NegotiationState.USER_INPUT_REQUIRED:
+            raise RuntimeError("There is no pending user decision")
+        self.history.append(NegotiationEvent("user", "decline_counter", "User declined the seller counteroffer."))
+        self.state = NegotiationState.DECLINED
+        return AgentResult(self.state, "Seller counteroffer declined.", self._last_assessment)
+
     def close(self) -> AgentResult:
         if self.state != NegotiationState.ACCEPTED:
             raise RuntimeError("Only an accepted negotiation can be closed")

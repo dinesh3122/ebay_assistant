@@ -4,7 +4,7 @@ from ebay_negotiation_agent.agent import NegotiationAgent
 from ebay_negotiation_agent.market import evaluate_deal, summarize_market
 from ebay_negotiation_agent.mock_data import get_mock_listings
 from ebay_negotiation_agent.models import NegotiationState
-from ebay_negotiation_agent.seller import MockSellerModel
+from ebay_negotiation_agent.seller import InteractiveSellerModel, MockSellerModel
 
 
 class NegotiationAgentTests(unittest.TestCase):
@@ -54,6 +54,19 @@ class NegotiationAgentTests(unittest.TestCase):
         agent.approve_and_start()
         sent = [event.price for event in agent.history if event.event_type == "offer_sent"]
         self.assertTrue(all(price >= self.target.price * 0.60 for price in sent))
+
+    def test_interactive_seller_can_counter(self):
+        answers = iter(["c", "141.50", "I can meet you at this price."])
+        seller = InteractiveSellerModel(input_fn=lambda _: next(answers), output_fn=lambda _: None)
+        response = seller.respond(self.target, 117.0, [])
+        self.assertEqual(response.response_type, "countered")
+        self.assertEqual(response.price, 141.50)
+
+    def test_user_can_decline_out_of_range_counter(self):
+        agent = self.make_agent()
+        agent.approve_and_start()
+        result = agent.decline_counter()
+        self.assertEqual(result.state, NegotiationState.DECLINED)
 
 
 if __name__ == "__main__":
