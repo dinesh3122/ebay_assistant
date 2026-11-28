@@ -7,7 +7,7 @@ import os
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .llm import _load_dotenv
+from .llm import OpenAISellerSignalJudge, SellerSignalJudge, _load_dotenv
 from .market import DealAssessment, evaluate_deal, summarize_market
 from .models import Listing, NegotiationEvent, NegotiationState
 from .seller import SellerModel, SellerResponse
@@ -158,6 +158,7 @@ class ToolCallingNegotiationAgent:
         max_offers: int = 3,
         client: Any | None = None,
         model: str | None = None,
+        signal_judge: SellerSignalJudge | None = None,
     ) -> None:
         if not comparable_listings:
             raise ValueError("Negotiation requires comparable market listings")
@@ -172,6 +173,7 @@ class ToolCallingNegotiationAgent:
         _load_dotenv()
         self.model = model or os.getenv("OPENAI_MODEL", self.DEFAULT_MODEL)
         self.client = client
+        self.signal_judge = signal_judge
         self.state = NegotiationState.AWAITING_APPROVAL
         self.history: list[NegotiationEvent] = []
         self.market_revision = 0
@@ -298,26 +300,18 @@ class ToolCallingNegotiationAgent:
         )
         return {"ok": True, "assessment": asdict(assessment), "market_revision": self.market_revision}
 
-    def _classify_seller_message(self, message: str) -> dict[str, Any]:
-        text = message.lower()
-        firm_terms = ("firm", "final", "lowest", "cannot", "can't", "won't", "no less")
-        flexible_terms = ("flexible", "open", "reasonable", "make an offer", "motivated")
-        urgency_terms = ("today", "quick sale", "need gone", "moving", "urgent")
-        firmness = "high" if any(term in text for term in firm_terms) else "low" if any(term in text for term in flexible_terms) else "medium"
-        urgency = "high" if any(term in text for term in urgency_terms) else "low"
-        willingness = "high" if any(term in text for term in ("counter", "can do", "meet you", "offer")) else "medium"
-        return {
-            "firmness": firmness,
-            "urgency": urgency,
-            "willingness_to_negotiate": willingness,
-            "condition_claims": [term for term in ("excellent condition", "clean interior", "untested", "as-is", "missing", "damaged") if term in text],
-            "message": message,
-        }
-
     def _extract_seller_signals(self, message: str) -> dict[str, Any]:
-        signals = self._classify_seller_message(message)
-        self.history.append(NegotiationEvent("buyer_agent", "seller_signals", json.dumps(signals), metadata=signals))
-        return {"ok": True, "signals": signals}
+        if self.signal_judge is None:
+            self.signal_judge = OpenAISellerSignalJudge(client=self._client(), model=self.model)
+        latest_buyer_offer = next(
+            (event.price for event in reversed(self.history) if event.event_type == "offer_sent"),
+            None,
+        )
+        seller_counter = self.latest_seller_response.price if self.latest_seller_response else None
+        signals = self.signal_judge.judge(message, self.listing, latest_buyer_offer, seller_counter)
+        signal_data = signals.to_dict()
+        self.history.append(NegotiationEvent("buyer_agent", "seller_signals", json.dumps(signal_data), metadata=signal_data))
+        return {"ok": True, "signals": signal_data, "source": "llm_judge"}
 
     def _get_negotiation_history(self, limit: int) -> dict[str, Any]:
         if limit < 1:
@@ -361,7 +355,8 @@ class ToolCallingNegotiationAgent:
             "buyer_offer": price,
             "seller_response": asdict(response),
             "seller_counter_is_above_ceiling": bool(response.price and response.price > self.budget_ceiling),
-            "seller_message_signals": self._classify_seller_message(response.message),
+            "seller_message_signals": None,
+            "signal_tool": "Call extract_seller_signals with the seller message before choosing the next action.",
             "market_snapshot": snapshot,
             "next_step": "Re-evaluate the seller response before deciding the next action.",
         }

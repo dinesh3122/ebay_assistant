@@ -34,6 +34,12 @@ buyer's ceiling. It stores the counteroffer as an active negotiation signal and
 can continue sending lower offers within the ceiling. It cannot accept a price
 above the ceiling unless the user explicitly increases the ceiling.
 
+Seller-message classification is performed by a separate structured LLM judge
+through the `extract_seller_signals` tool. It returns firmness, urgency,
+willingness to negotiate, condition claims, constraints, potential bluff, and
+confidence. The negotiation planner uses those signals as evidence; hard
+budget and state rules remain deterministic.
+
 ## Tool groups
 
 Read tools retrieve state, market statistics, deal assessments, history, and
