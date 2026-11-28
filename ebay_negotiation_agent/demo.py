@@ -3,11 +3,12 @@
 import argparse
 
 from .agent import NegotiationAgent
+from .llm import OpenAIBuyerModel
 from .mock_data import get_mock_listings
 from .seller import InteractiveSellerModel, MockSellerModel
 
 
-def _build_agent(seller_mode: str) -> NegotiationAgent:
+def _build_agent(seller_mode: str, buyer_mode: str) -> NegotiationAgent:
     listings = get_mock_listings()
     target = listings[8]
     comparables = [listing for listing in listings if listing.item_id != target.item_id]
@@ -16,12 +17,14 @@ def _build_agent(seller_mode: str) -> NegotiationAgent:
         if seller_mode == "human"
         else MockSellerModel(reservation_price=142.00)
     )
+    decision_model = OpenAIBuyerModel() if buyer_mode == "llm" else None
     return NegotiationAgent(
         listing=target,
         comparable_listings=comparables,
         target_price=130.00,
         budget_ceiling=135.00,
         seller_model=seller_model,
+        decision_model=decision_model,
     )
 
 
@@ -76,8 +79,14 @@ def main() -> None:
         default="mock",
         help="Use the scripted seller or let the terminal user respond as seller",
     )
+    parser.add_argument(
+        "--buyer",
+        choices=("rules", "llm"),
+        default="rules",
+        help="Use deterministic buyer rules or an OpenAI buyer decision model",
+    )
     args = parser.parse_args()
-    agent = _build_agent(args.seller)
+    agent = _build_agent(args.seller, args.buyer)
     summary = agent.market_summary
     print(f"Comparable listings: {summary.sample_size}")
     print(f"Market median: ${summary.median_price:.2f}")

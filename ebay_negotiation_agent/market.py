@@ -38,6 +38,8 @@ class DealAssessment:
     market_median: float
     discount_from_median: float
     price_percentile: float
+    price_score: int
+    quality_score: int
     deal_score: int
     budget_status: str
     recommendation: str
@@ -66,8 +68,14 @@ def evaluate_deal(
     proposed_price: float,
     listings: list[Listing],
     budget_ceiling: float,
+    quality_score: int = 100,
 ) -> DealAssessment:
-    """Evaluate a proposed price using only deterministic market evidence."""
+    """Evaluate price value separately from listing quality.
+
+    ``quality_score`` is supplied by the listing-risk evaluator. A score of 75
+    or higher is eligible for the product pipeline, but it is not a deal score.
+    The final deal score combines the price score and quality score.
+    """
 
     summary = summarize_market(listings)
     prices = sorted(listing.total_price for listing in listings)
@@ -75,18 +83,19 @@ def evaluate_deal(
     percentile = below_or_equal / len(prices)
     discount = (summary.median_price - proposed_price) / summary.median_price
 
-    # A below-median price is better, but prices far below the market can also
-    # indicate condition or authenticity problems, so the score is capped.
-    score = round(75 + discount * 100 - max(0, 0.20 - percentile) * 40)
-    score = max(0, min(100, score))
+    # Lower prices have higher value scores. Quality is applied separately so a
+    # cheap but risky listing cannot look like a great deal by price alone.
+    price_score = round(max(0, min(100, 100 * (1 - percentile))))
+    normalized_quality = max(0, min(100, int(quality_score)))
+    deal_score = round(price_score * normalized_quality / 100)
     if proposed_price > budget_ceiling:
         budget_status = "OVER_BUDGET"
     else:
         budget_status = "WITHIN_BUDGET"
 
-    if score >= 85 and budget_status == "WITHIN_BUDGET":
+    if deal_score >= 85 and budget_status == "WITHIN_BUDGET":
         recommendation = "excellent_deal"
-    elif score >= 70 and budget_status == "WITHIN_BUDGET":
+    elif deal_score >= 70 and budget_status == "WITHIN_BUDGET":
         recommendation = "reasonable_deal"
     elif proposed_price <= summary.third_quartile:
         recommendation = "fair_market_price"
@@ -99,7 +108,9 @@ def evaluate_deal(
         market_median=summary.median_price,
         discount_from_median=round(discount, 4),
         price_percentile=round(percentile, 4),
-        deal_score=score,
+        price_score=price_score,
+        quality_score=normalized_quality,
+        deal_score=deal_score,
         budget_status=budget_status,
         recommendation=recommendation,
         confidence=round(confidence, 2),

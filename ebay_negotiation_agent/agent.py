@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .market import DealAssessment, evaluate_deal, summarize_market
+from .llm import BuyerDecisionModel
 from .models import Listing, NegotiationEvent, NegotiationState
 from .seller import SellerModel, SellerResponse
 
@@ -27,6 +28,7 @@ class NegotiationAgent:
         budget_ceiling: float,
         seller_model: SellerModel,
         max_offers: int = 3,
+        decision_model: BuyerDecisionModel | None = None,
     ) -> None:
         if not comparable_listings:
             raise ValueError("Negotiation requires comparable market listings")
@@ -38,6 +40,7 @@ class NegotiationAgent:
         self.budget_ceiling = budget_ceiling
         self.seller_model = seller_model
         self.max_offers = max_offers
+        self.decision_model = decision_model
         self.state = NegotiationState.AWAITING_APPROVAL
         self.history: list[NegotiationEvent] = []
         self._last_assessment: DealAssessment | None = None
@@ -82,8 +85,17 @@ class NegotiationAgent:
         if response.response_type != "countered" or response.price is None:
             raise ValueError(f"Unsupported seller response: {response.response_type}")
 
-        assessment = evaluate_deal(response.price, self.comparable_listings, self.budget_ceiling)
+        assessment = evaluate_deal(
+            response.price,
+            self.comparable_listings,
+            self.budget_ceiling,
+            quality_score=self.listing.quality_score,
+        )
         self._last_assessment = assessment
+
+        if self.decision_model is not None:
+            return self._process_llm_decision(response, assessment)
+
         if response.price > self.budget_ceiling:
             self.state = NegotiationState.USER_INPUT_REQUIRED
             message = (
@@ -105,6 +117,76 @@ class NegotiationAgent:
         self.state = NegotiationState.OFFER_SENT
         next_offer = self._next_offer()
         return self._send_offer(next_offer, f"Counteroffer is within budget; advancing toward target price. {assessment.recommendation}.")
+
+    def _process_llm_decision(self, response: SellerResponse, assessment: DealAssessment) -> AgentResult:
+        """Ask the LLM for a proposal, then enforce policies in ordinary code."""
+
+        minimum_offer = self.listing.price * 0.60
+        try:
+            decision = self.decision_model.decide(
+                listing=self.listing,
+                market_summary=self.market_summary,
+                assessment=assessment,
+                history=list(self.history),
+                target_price=self.target_price,
+                budget_ceiling=self.budget_ceiling,
+                minimum_offer=minimum_offer,
+                offers_sent=self._offer_count(),
+                max_offers=self.max_offers,
+            )
+        except RuntimeError as error:
+            self.history.append(NegotiationEvent("buyer_agent", "llm_error", str(error)))
+            if response.price > self.budget_ceiling:
+                self.state = NegotiationState.USER_INPUT_REQUIRED
+                return AgentResult(
+                    self.state,
+                    f"The buyer model was unavailable and the seller countered above the ${self.budget_ceiling:.2f} ceiling. User decision required.",
+                    assessment,
+                )
+            decision = None
+
+        if decision is None:
+            self.state = NegotiationState.OFFER_SENT
+            return self._send_offer(
+                self._next_offer(),
+                f"LLM unavailable; deterministic fallback toward target price. {assessment.recommendation}.",
+            )
+
+        self.history.append(
+            NegotiationEvent(
+                "buyer_agent",
+                "llm_decision",
+                decision.message,
+                decision.offer_price,
+                {"action": decision.action, "reason": decision.reason},
+            )
+        )
+
+        # The model cannot bypass the user ceiling, regardless of its output.
+        if response.price > self.budget_ceiling or decision.action == "ask_user":
+            self.state = NegotiationState.USER_INPUT_REQUIRED
+            return AgentResult(
+                self.state,
+                f"{decision.message} Seller countered at ${response.price:.2f}; your ceiling is ${self.budget_ceiling:.2f}. User decision required.",
+                assessment,
+            )
+        if decision.action == "accept_counter":
+            self.state = NegotiationState.ACCEPTED
+            return AgentResult(self.state, decision.message or "Buyer model recommends accepting the counteroffer.", assessment)
+        if decision.action == "decline":
+            self.state = NegotiationState.DECLINED
+            return AgentResult(self.state, decision.message or "Buyer model recommends declining the counteroffer.", assessment)
+        if decision.action != "send_offer" or decision.offer_price is None:
+            self.state = NegotiationState.USER_INPUT_REQUIRED
+            return AgentResult(self.state, "Buyer model returned no safe executable action. User decision required.", assessment)
+        if decision.offer_price < minimum_offer or decision.offer_price > self.budget_ceiling:
+            self.state = NegotiationState.USER_INPUT_REQUIRED
+            return AgentResult(self.state, "Buyer model proposed an offer outside the allowed range. User decision required.", assessment)
+        if self._offer_count() >= self.max_offers:
+            self.state = NegotiationState.USER_INPUT_REQUIRED
+            return AgentResult(self.state, "Offer limit reached. User decision required.", assessment)
+        self.state = NegotiationState.OFFER_SENT
+        return self._send_offer(decision.offer_price, decision.message or decision.reason)
 
     def _next_offer(self) -> float:
         offers = self._offer_count()
