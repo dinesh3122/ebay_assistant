@@ -2,6 +2,7 @@ import json
 import unittest
 
 from ebay_negotiation_agent.mock_data import get_mock_listings
+from ebay_negotiation_agent.llm import SellerSignals
 from ebay_negotiation_agent.models import NegotiationState
 from ebay_negotiation_agent.seller import MockSellerModel
 from ebay_negotiation_agent.tool_agent import ToolCallingNegotiationAgent
@@ -37,6 +38,24 @@ class FakeResponses:
 class FakeClient:
     def __init__(self):
         self.responses = FakeResponses()
+
+
+class FakeSignalJudge:
+    def __init__(self):
+        self.calls = []
+
+    def judge(self, message, listing, buyer_offer, seller_counter):
+        self.calls.append((message, buyer_offer, seller_counter))
+        return SellerSignals(
+            firmness="medium",
+            urgency="low",
+            willingness_to_negotiate="high",
+            condition_claims=["clean interior"],
+            seller_constraints=[],
+            potential_bluff=False,
+            confidence=0.9,
+            summary="Seller appears open to negotiating and claims the interior is clean.",
+        )
 
 
 class ToolAgentTests(unittest.TestCase):
@@ -86,6 +105,20 @@ class ToolAgentTests(unittest.TestCase):
         snapshot = agent.execute_tool("refresh_market_snapshot", {})
         self.assertEqual(snapshot["observed_seller_prices"], [142])
         self.assertEqual(snapshot["comparable_count"], 19)
+
+    def test_seller_signals_are_generated_by_llm_judge(self):
+        judge = FakeSignalJudge()
+        agent = self.make_agent()
+        agent.signal_judge = judge
+        result = agent.execute_tool(
+            "extract_seller_signals",
+            {"message": "I can meet you at $142, and the interior is clean."},
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["source"], "llm_judge")
+        self.assertEqual(len(judge.calls), 1)
+        self.assertEqual(judge.calls[0][0], "I can meet you at $142, and the interior is clean.")
+        self.assertTrue(any(event.event_type == "seller_signals" for event in agent.history))
 
 
 if __name__ == "__main__":
