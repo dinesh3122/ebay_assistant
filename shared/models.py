@@ -16,6 +16,7 @@ class Listing:
     condition: str
     description: str
     quality_score: int = 100
+    item_url: str | None = None
 
     @property
     def total_price(self) -> float:

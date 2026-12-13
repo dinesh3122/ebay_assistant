@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from .models import Listing
+from ..shared.models import Listing
 
 
 def _load_dotenv() -> None:

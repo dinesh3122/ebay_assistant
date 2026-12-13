@@ -1,11 +1,11 @@
 import json
 import unittest
 
-from ebay_negotiation_agent.mock_data import get_mock_listings
-from ebay_negotiation_agent.llm import SellerSignals
-from ebay_negotiation_agent.models import NegotiationState
-from ebay_negotiation_agent.seller import MockSellerModel
-from ebay_negotiation_agent.tool_agent import ToolCallingNegotiationAgent
+from ebay_negotiation_agent.shared.mock_data import get_mock_listings
+from ebay_negotiation_agent.negotiate.llm import SellerSignals
+from ebay_negotiation_agent.shared.models import NegotiationState
+from ebay_negotiation_agent.negotiate.seller import MockSellerModel
+from ebay_negotiation_agent.negotiate.agent import ToolCallingNegotiationAgent
 
 
 class FakeCall:

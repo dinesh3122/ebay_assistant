@@ -1,8 +1,9 @@
 # Tool-Calling eBay Negotiation Agent
 
-This is a fresh prototype of a buyer-side negotiation agent. The LLM plans by
-calling tools; ordinary Python code owns the market calculations, negotiation
-state, audit log, and price guardrails.
+This is a prototype of a buyer-side eBay jacket search and negotiation agent.
+The initial product uses direct eBay US APIs, SQLite, FastAPI, and React.
+Market Intelligence uses Browse active listings. The selected market-data
+source remains visible to callers.
 
 ## Setup
 
@@ -45,3 +46,6 @@ budget and state rules remain deterministic.
 Read tools retrieve state, market statistics, deal assessments, history, and
 seller signals. Action tools send offers, accept eligible counters, ask the
 user for input, record strategy notes, and close the simulation.
+
+See `notes for ai/` for the project brief, architecture, decisions, roadmap,
+and data contracts.

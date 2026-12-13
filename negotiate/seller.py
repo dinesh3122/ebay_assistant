@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Callable, Protocol
 
-from .models import Listing, NegotiationEvent
+from ..shared.models import Listing, NegotiationEvent
 
 
 @dataclass(frozen=True)

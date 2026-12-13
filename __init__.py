@@ -1,7 +1,7 @@
 """Tool-calling eBay negotiation agent prototype."""
 
-from .models import Listing, NegotiationEvent, NegotiationState
-from .tool_agent import ToolCallingNegotiationAgent, ToolAgentResult
+from .shared.models import Listing, NegotiationEvent, NegotiationState
+from .negotiate.agent import ToolCallingNegotiationAgent, ToolAgentResult
 
 __all__ = [
     "Listing",
