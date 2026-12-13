@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 
-from .mock_data import get_mock_listings
-from .seller import InteractiveSellerModel, MockSellerModel
-from .tool_agent import ToolCallingNegotiationAgent
+from .shared.mock_data import get_mock_listings
+from .negotiate.seller import InteractiveSellerModel, MockSellerModel
+from .negotiate.agent import ToolCallingNegotiationAgent
 
 
 def build_agent(seller_mode: str) -> ToolCallingNegotiationAgent:

@@ -1,0 +1,135 @@
+# Project Brief
+
+## Product
+
+An agentic eBay clothing assistant that initially focuses on jackets, finds visually or textually similar clothing, compares prices with the market, flags possible damage, and negotiates eligible listings within the user's budget.
+
+## User and problem
+
+The user has seen clothing they like—possibly in an Instagram post—but may not know the exact product name or eBay terminology. They want to find the item quickly, determine whether a listing is a good deal, and avoid spending time repeatedly browsing listings or negotiating with sellers.
+
+The minimum input is an image or a text description plus the user's size. The user may provide both image and text. Text should be interpreted and rewritten into a stronger eBay clothing search query.
+
+## Inputs
+
+Required:
+
+- An image or text description
+- Size
+
+Optional:
+
+- Maximum budget
+- Garment type
+- Brand
+- Color
+- Condition preference
+- New versus used
+- Gender or department
+- Country
+- Include or exclude keywords
+
+There is no deadline input in the current product scope.
+
+Budget is optional for searching and analysis, but required after the user clicks `Start negotiation` and before any offer can be sent. The budget is the maximum estimated total cost: item price plus shipping plus tax. A postal code is required so shipping and tax estimates can be requested.
+
+## Core experience
+
+1. The user submits an image, text description, or both.
+2. The application preserves the full natural-language description and extracts useful clothing attributes from it.
+3. The extracted attributes are converted into a bounded eBay query.
+4. The application searches eBay for Buy It Now and Make Offer clothing listings.
+5. Listing details and descriptions are retrieved and used to rank matches against the user's original description.
+6. Weak matches remain visible rather than being silently discarded.
+7. If there are no matches, the application recommends which search parameters to expand.
+8. Prices are displayed with shipping and estimated tax when available; otherwise display the item price followed by `+ shipping/tax`.
+9. Visually similar active Browse listings returned for the same search provide market context.
+10. An LLM judge reads listing descriptions and images for potential clothing damage.
+11. Listings with possible damage receive a prominent warning and ask the user whether they want to review the item.
+12. Listings receive a recommendation score. The initial deal concept favors a low price z-score and penalizes condition issues.
+13. The user can click `Start negotiation` for one listing and provide a budget.
+14. Clicking `Start negotiation` authorizes the agent to send offers up to the initial total-cost budget provided by the user.
+15. A negotiation can contain up to five buyer offers, with seller counters supported after each offer.
+16. The user can open a negotiation transcript and see the current negotiation status directly on the listing.
+
+## The “wow” moment
+
+The user supplies an image and budget, and the agent finds a promising clothing item and negotiates it down significantly without requiring the user to browse listings or exchange messages manually.
+
+## Dashboard experience
+
+The application is a web dashboard. It should display:
+
+- Search inputs and interpreted query
+- Summary statistics above the listing results
+- Listing cards with images, total displayed price, match information, recommendation score, and condition warnings
+- Current negotiation status directly on each listing
+- A clickable negotiation transcript
+- Attention-required listings moved to the top of the results
+
+Attention states include:
+
+- Seller counteroffer received
+- Seller asks a question
+- Potential damage detected
+- Offer is near the budget ceiling
+- Fifth buyer offer reached
+- Listing is no longer available
+
+For an unavailable listing, show a clear message such as: “This listing is no longer available.” General condition uncertainty is not an attention state in v1.
+
+## Market intelligence
+
+Market Intelligence uses active Browse listings only.
+
+The initial deal concept is:
+
+- Lower price z-score is better.
+- The minimum market sample size is 32.
+- If fewer than 32 comparable items are found, the system broadens the search using similar items.
+- If no items are found, the user can start an autonomous search that persists the query and checks eBay twice daily.
+- If standard deviation is zero, condition determines the recommendation score instead of the z-score.
+- Condition problems reduce the score.
+- Potential damage is more important than other condition considerations.
+- Uncertainty handling beyond explicit potential damage is deferred.
+
+Seller rating and authenticity risk are out of scope for the initial scoring model. Visual search results are assumed to be relevant for v1; a separate vision model may supplement the eBay search model later.
+
+## Negotiation and safety
+
+- Only Buy It Now and Make Offer listings are supported initially.
+- Bidding is deferred.
+- The agent may send offers automatically when they remain within the user's approved budget.
+- There is no minimum discount requirement.
+- A maximum of five buyer offers is supported.
+- Seller counters are tracked and handled within the negotiation state.
+- Only one listing may be negotiated at a time for a single search.
+- Parallel negotiations are not supported because an accepted eBay offer may trigger a purchase.
+- The user must receive a clear warning before beginning a negotiation.
+- The application must never exceed the user's approved budget.
+- Any action that could create a charge or purchase commitment requires explicit user approval.
+- Before every offer, the system re-fetches or validates listing availability.
+
+## Success criteria
+
+- A user can search clothing using only an image or only a text description.
+- Text is converted into a useful eBay query.
+- Results show total price including shipping and estimated tax.
+- Users can distinguish strong matches, weak matches, potential damage, and unavailable listings.
+- Market statistics are understandable and based on comparable active listings from the same search.
+- The agent can complete a bounded negotiation without exceeding the user's budget.
+- The user always understands the current negotiation state and any action requiring attention.
+- No purchase-related action occurs without the required user approval.
+
+## Deliberately deferred
+
+- Bidding and auction strategy
+- Parallel negotiations for one search
+- Grouping similar listings into department-store-style racks
+- A separate vision model to supplement eBay visual search
+- Advanced visual-match grading
+- Historical-sales market intelligence
+- User input to resolve general condition uncertainty
+- Seller-rating analysis
+- Authenticity-risk analysis
+- Deadline-based search behavior

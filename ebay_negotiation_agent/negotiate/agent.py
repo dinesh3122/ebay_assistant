@@ -8,8 +8,8 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from .llm import OpenAISellerSignalJudge, SellerSignalJudge, _load_dotenv
-from .market import DealAssessment, evaluate_deal, summarize_market
-from .models import Listing, NegotiationEvent, NegotiationState
+from ..market_intelligence.market import DealAssessment, evaluate_deal, summarize_market
+from ..shared.models import Listing, NegotiationEvent, NegotiationState
 from .seller import SellerModel, SellerResponse
 
 
