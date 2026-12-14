@@ -26,6 +26,11 @@ User login, user tokens, refresh-token encryption, and eBay account identity are
 
 ## Phase 0B — Search service
 
+Status: Complete (2026-12-13). Pagination, retry/rate-limit handling,
+unavailable-listing representation, size normalization, price estimates,
+sanitized fixtures, and the Search test suite are verified. A read-only
+production Browse request also succeeded.
+
 ### Goal
 
 Establish reliable direct eBay US read APIs and a deterministic search flow.

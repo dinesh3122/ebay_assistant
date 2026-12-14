@@ -1,0 +1,14 @@
+{
+  "total": 1,
+  "itemSummaries": [
+    {
+      "itemId": "fixture-item-001",
+      "title": "Black leather jacket",
+      "itemWebUrl": "https://www.ebay.com/itm/fixture-item-001",
+      "price": {"value": "90.00", "currency": "USD"},
+      "shippingOptions": [{"shippingCost": {"value": "8.00", "currency": "USD"}}],
+      "condition": "USED",
+      "image": {"imageUrl": "https://i.ebayimg.com/images/g/example/s-l1600.jpg"}
+    }
+  ]
+}

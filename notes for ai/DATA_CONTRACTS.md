@@ -301,6 +301,17 @@ seed-first expansion through Search; filter relaxation remains deferred.
 - If shipping or tax is unavailable, use `$X + shipping/tax` for `display_label`.
 - Initial currency is USD.
 
+The Browse adapter must leave unavailable shipping and tax as null; do not
+interpret missing shipping as free. Search-result price labels use the
+available item price plus `+ shipping/tax` if either amount is unknown. Browse
+item search supplies location-aware shipping estimates when available; tax
+remains null unless an explicit estimate is returned.
+
+When a search returns no listings, Search persists the original description,
+image, size, postal code, category, and remaining request filters in SQLite.
+This preserves the query context for a future retry worker; scheduling and
+retry execution remain deferred.
+
 For Market Intelligence, the comparable-market price is `item price + shipping`.
 Tax is excluded from the distribution because it is buyer-location-dependent.
 The Matching `raw_score` is used to select comparables with a relative threshold
@@ -328,7 +339,13 @@ Preserve the seller's original size and store normalized equivalents separately:
 }
 ```
 
-Size conversion must be category- and gender-aware. A conversion must never overwrite the original listing value.
+Size conversion must be category- and gender-aware. A conversion must never
+overwrite the original listing value. The first reference mapping is the
+MIT-licensed Kōbō Labs garment-measurements baseline for women's and men's tops.
+Numeric cross-system sizes normalize only when the source system and
+gender/category are known and the mapping is unambiguous. Ambiguous or missing
+context remains unresolved with its original value preserved. See
+`THIRD_PARTY_NOTICES.md` for attribution and license.
 
 ## Active market records
 

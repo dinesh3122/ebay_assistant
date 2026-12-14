@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .size import normalize_system
+
 if TYPE_CHECKING:
     from ebay_negotiation_agent.matching.service import MatchResult
 
@@ -23,6 +25,7 @@ class SearchRequest:
     color: str | None = None
     condition: str | None = None
     gender: str | None = None
+    size_system: str = "US"
     keywords: tuple[str, ...] = ()
     limit: int = 50
 
@@ -33,6 +36,8 @@ class SearchRequest:
             raise ValueError("size is required")
         if not self.postal_code or not self.postal_code.strip():
             raise ValueError("postal_code is required")
+        if normalize_system(self.size_system) is None:
+            raise ValueError("size_system must be US, EU, UK, or AU")
         if not self.category_id or not self.category_id.strip():
             raise ValueError("category_id is required")
         if not 1 <= self.limit <= 200:
@@ -56,6 +61,8 @@ class SearchListing:
     availability: str
     raw_summary: dict[str, object] = field(repr=False)
     raw_detail: dict[str, object] | None = field(default=None, repr=False)
+    tax_price: str | None = None
+    size_normalization: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
