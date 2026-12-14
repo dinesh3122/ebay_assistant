@@ -185,6 +185,23 @@ Search summaries may not contain full descriptions or complete shipping details.
     "as_of": "2026-12-12T00:00:00Z"
   },
   "availability": "AVAILABLE",
+  "listing_metadata": {
+    "category_id": "57988",
+    "category_path": "Clothing, Shoes & Accessories|Coats, Jackets & Vests",
+    "category_id_path": "11450|57988",
+    "categories": [{"category_id": "57988", "category_name": "Coats, Jackets & Vests"}],
+    "item_location": {"city": "Boston", "state_or_province": "MA", "country": "US"},
+    "seller": {"username": "seller-name", "feedback_score": 123, "feedback_percentage": "99.8"},
+    "condition_description": "Pre-owned in good condition.",
+    "item_creation_date": "2026-01-01T00:00:00.000Z",
+    "item_end_date": "2026-12-31T00:00:00.000Z",
+    "listing_marketplace_id": "EBAY_US",
+    "product": {"epid": "product-id", "brand": "Example Brand", "gtins": []},
+    "shipping_options": [],
+    "estimated_availabilities": [],
+    "return_terms": {"returns_accepted": true, "return_period": {"value": 30, "unit": "DAY"}},
+    "condition_descriptors": []
+  },
   "shipping": {},
   "seller": {},
   "source": {
@@ -203,6 +220,15 @@ normalized listing should retain the full description after sanitization rather
 than reducing it to a title. Search calls Matching after hydration and returns
 the listings in match order. Each result also exposes the corresponding
 `MatchResult` with a 0–100 `match_score`, label, and ranking evidence.
+
+Search also preserves an allowlisted `listing_metadata` object from Browse
+item details: category path/IDs, product identifiers and brand, item location
+(city/state/country), public seller username and feedback fields, condition
+description/descriptors, creation/end dates, marketplace, shipping options and
+delivery estimates, estimated availability, return terms, marketing price, and
+item-group identifiers. Raw Browse payloads remain internal. Search marks an
+item `ENDED` when its `itemEndDate` is in the past. Seller feedback is captured
+as listing metadata only; seller-rating analysis remains deferred.
 
 Matching owns the following contract:
 
@@ -235,6 +261,7 @@ The current implementation adds component-level evidence for hybrid ranking:
     "embedding_score": 0.91,
     "resnet_score": 0.87,
     "rrf_score": 0.0489,
+    "matched_terms": ["black", "cropped", "leather", "m"],
     "ranking_version": "matching-rrf-v1"
   }
 }
@@ -245,6 +272,13 @@ omit a candidate when it cannot score it; the candidate remains in the final
 result and receives contributions from the other providers. `match_score` is
 the normalized public score on a 0–100 scale; the raw RRF score remains in
 `raw_score` and is duplicated in `evidence.rrf_score` for evidence consumers.
+BM25 receives the original description plus required size and supplied brand,
+color, condition, gender, and keyword context. Cohere receives the original
+description as `search_query` and full hydrated listing text as
+`search_document`. `matched_terms` records query tokens shared with the
+hydrated listing. Zero or negative provider scores provide no RRF evidence;
+results with no positive signals remain visible with a zero score and
+`WEAK_MATCH` label.
 
 Market Intelligence consumes hydrated active listings and Matching results:
 

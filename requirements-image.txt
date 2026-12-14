@@ -1,0 +1,4 @@
+# Optional local image-matching runtime. timm installs compatible PyTorch and
+# torchvision dependencies; the checkpoint downloads from Hugging Face at use.
+timm>=1.0.0,<2.0.0
+Pillow>=10.0

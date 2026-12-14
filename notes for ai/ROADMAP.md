@@ -57,6 +57,11 @@ Establish reliable direct eBay US read APIs and a deterministic search flow.
 
 ## Phase 0C — Matching service
 
+Status: Complete (2026-12-13). Matching uses full hydrated text and search
+attributes, combines BM25, configured Cohere and ResNet signals with RRF,
+preserves weak/no-evidence listings, and has deterministic coverage for the
+text-only, image-only, combined, duplicate, and provider-failure cases.
+
 ### Goal
 
 Rank hydrated eBay listings by how well they match the user's natural-language description, image, required size, and optional attributes.

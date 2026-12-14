@@ -9,9 +9,10 @@
 - Initial persistence: SQLite.
 - Direct eBay API adapters are preferred over Composio.
 - Matching is a separate service from Search. Search retrieves and hydrates listings; Matching ranks user-to-listing relevance; Market Intelligence evaluates deal quality.
-- Matching reranks the visual-search candidate pool with equal-weight classic RRF over BM25, Cohere text embeddings, and an injected open-source ResNet-10 image encoder. Missing signals are allowed and do not remove a listing.
-- Cohere receives the user description as `search_query` and listing text as `search_document`. The Cohere model and ResNet-10 checkpoint/preprocessing are configuration, not hard-coded business logic.
+- Matching reranks the visual-search candidate pool with equal-weight classic RRF over BM25, Cohere text embeddings, and an open-source ResNet-10 image encoder. The baseline factory is `timm/resnet10t.c3_in1k`, using its pooled pre-classifier feature vector and model-provided evaluation transforms. Missing signals are allowed and do not remove a listing.
+- BM25 uses the original description plus required size and supplied brand, color, condition, gender, and keywords. Cohere receives the original description as `search_query` and full hydrated listing text as `search_document`. The Cohere model and ResNet-10 checkpoint/preprocessing are configuration, not hard-coded business logic.
 - RRF uses the standard `1 / (k + rank)` contribution with `k=60`; individual ranks and scores are preserved for explainability.
+- A zero or negative provider score is not positive match evidence and contributes no RRF rank. Candidates with no positive evidence remain visible with zero score and a weak-match label.
 - Phase 0A supports eBay Sandbox and production application authorization, with Sandbox as the default. User login is deferred.
 - Phase 0A caches application tokens in memory and uses safe typed errors for authentication failures.
 - Size is required when a search is submitted.
@@ -26,7 +27,7 @@
 - The seller model should mirror the eBay offer/counter/accept/reject state and response shapes closely enough that the Transaction service can later swap in the real eBay adapter.
 - The API should accept any eBay category; initial automated tests will focus on jackets.
 - Saved, sanitized API fixtures are allowed for repeatable tests.
-- Kobo Labs' garment-measurements dataset is the initial size-reference source, subject to license and provenance review.
+- Kōbō Labs' garment-measurements dataset is the initial size-reference source. Its MIT license and provenance were reviewed; the initial implementation uses its women's and men's tops conversion baseline and preserves original seller sizes.
 
 ## Authentication strategy
 

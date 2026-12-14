@@ -8,12 +8,30 @@
   "shippingOptions": [{"shippingCost": {"value": "8.00", "currency": "USD"}}],
   "estimatedTax": {"value": "6.12", "currency": "USD"},
   "condition": "USED",
+  "conditionDescription": "Pre-owned in good condition.",
+  "conditionDescriptors": [{"name": "Condition", "values": [{"content": "Good"}]}],
   "buyingOptions": ["FIXED_PRICE", "BEST_OFFER"],
+  "categoryId": "57988",
+  "categoryPath": "Clothing, Shoes & Accessories|Coats, Jackets & Vests",
+  "categoryIdPath": "11450|57988",
+  "categories": [{"categoryId": "57988", "categoryName": "Coats, Jackets & Vests"}],
+  "itemLocation": {"city": "Boston", "stateOrProvince": "MA", "postalCode": "02139", "country": "US"},
+  "seller": {"username": "fixture_seller", "feedbackScore": 123, "feedbackPercentage": "99.8", "topRatedSeller": true},
+  "itemCreationDate": "2026-01-01T00:00:00.000Z",
+  "itemEndDate": "2026-12-31T00:00:00.000Z",
+  "listingMarketplaceId": "EBAY_US",
+  "returnTerms": {"returnsAccepted": true, "returnPeriod": {"value": 30, "unit": "DAY"}, "returnShippingCostPayer": "BUYER"},
+  "product": {"epid": "fixture-epid-001", "title": "Women's leather jacket", "brand": "Example Brand", "gtins": ["0000000000000"]},
   "image": {"imageUrl": "https://i.ebayimg.com/images/g/example/s-l1600.jpg"},
+  "additionalImages": [{"imageUrl": "https://i.ebayimg.com/images/g/example2/s-l1600.jpg"}],
   "localizedAspects": [
     {"name": "Size", "value": "38"},
     {"name": "Size System", "value": "EU"},
     {"name": "Department", "value": "Women"}
   ],
-  "estimatedAvailabilityStatus": "IN_STOCK"
+  "estimatedAvailabilityStatus": "IN_STOCK",
+  "estimatedAvailabilities": [{"estimatedAvailabilityStatus": "IN_STOCK", "estimatedRemainingQuantity": 1}],
+  "shippingOptions": [
+    {"shippingServiceCode": "USPSPriority", "shippingCostType": "FIXED", "shippingCost": {"value": "8.00", "currency": "USD"}, "minEstimatedDeliveryDate": "2026-12-20T00:00:00.000Z", "maxEstimatedDeliveryDate": "2026-12-24T00:00:00.000Z"}
+  ]
 }
