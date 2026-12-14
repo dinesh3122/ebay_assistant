@@ -1,0 +1,19 @@
+{
+  "itemId": "fixture-item-001",
+  "title": "Black leather jacket",
+  "description": "Black leather jacket with silver hardware.",
+  "shortDescription": "Black leather jacket",
+  "itemWebUrl": "https://www.ebay.com/itm/fixture-item-001",
+  "price": {"value": "90.00", "currency": "USD"},
+  "shippingOptions": [{"shippingCost": {"value": "8.00", "currency": "USD"}}],
+  "estimatedTax": {"value": "6.12", "currency": "USD"},
+  "condition": "USED",
+  "buyingOptions": ["FIXED_PRICE", "BEST_OFFER"],
+  "image": {"imageUrl": "https://i.ebayimg.com/images/g/example/s-l1600.jpg"},
+  "localizedAspects": [
+    {"name": "Size", "value": "38"},
+    {"name": "Size System", "value": "EU"},
+    {"name": "Department", "value": "Women"}
+  ],
+  "estimatedAvailabilityStatus": "IN_STOCK"
+}

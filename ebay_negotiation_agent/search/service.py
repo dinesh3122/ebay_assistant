@@ -10,9 +10,10 @@ from urllib.request import Request as UrlRequest, urlopen
 
 from ebay_negotiation_agent.matching.service import MatchResult, MatchingService
 
-from .ebay_api import EbayClient
+from .ebay_api import EbayApiError, EbayClient
 from .models import SearchListing, SearchRequest, SearchResult
 from .persistence import NoMatchQueryStore
+from .size import canonical_alpha_size, normalize_size
 
 
 class SearchService:
@@ -54,7 +55,7 @@ class SearchService:
                 summaries.setdefault(str(item.get("itemId", "")), item)
 
         listings = tuple(
-            self._hydrate(item, request.postal_code)
+            self._hydrate(item, request)
             for item in summaries.values()
             if item.get("itemId")
         )
@@ -62,6 +63,11 @@ class SearchService:
         listings = tuple(result.listing for result in match_results)
 
         warnings: list[str] = []
+        warnings.extend(
+            f"LISTING_UNAVAILABLE:{listing.item_id}"
+            for listing in listings
+            if listing.availability in _UNAVAILABLE_STATUSES
+        )
         if not listings:
             warnings.append("NO_MATCHES")
             if self.no_match_store is not None:
@@ -134,7 +140,7 @@ class SearchService:
                     continue
 
         listings = tuple(
-            self._hydrate(item, request.postal_code)
+            self._hydrate(item, request)
             for item in summaries.values()
         )
         matches = self.rank_listings(request, listings)
@@ -155,13 +161,23 @@ class SearchService:
         with urlopen(request, timeout=10) as response:  # nosec B310: eBay image URLs
             return response.read()
 
-    def _hydrate(self, summary: dict[str, Any], postal_code: str) -> SearchListing:
+    def _hydrate(self, summary: dict[str, Any], request: SearchRequest) -> SearchListing:
         item_id = str(summary["itemId"])
-        detail = self.ebay.get_item(item_id, postal_code=postal_code)
+        try:
+            detail = self.ebay.get_item(item_id, postal_code=request.postal_code)
+            unavailable = False
+        except EbayApiError as exc:
+            if exc.status_code not in {404, 410}:
+                raise
+            detail = {}
+            unavailable = True
         merged = {**summary, **detail}
         price = merged.get("price") or {}
         shipping_options = merged.get("shippingOptions") or []
-        shipping = (shipping_options[0].get("shippingCost") or {}) if shipping_options else {}
+        shipping_option = shipping_options[0] if shipping_options else {}
+        shipping = shipping_option.get("shippingCost") or {}
+        if not shipping and str(shipping_option.get("shippingCostType", "")).upper() == "FREE":
+            shipping = {"value": "0.00", "currency": price.get("currency")}
         image_urls = []
         for image in [merged.get("image"), *(merged.get("additionalImages") or [])]:
             if image and image.get("imageUrl"):
@@ -171,6 +187,27 @@ class SearchService:
             for aspect in (merged.get("localizedAspects") or [])
             if aspect.get("name") and aspect.get("value")
         }
+        listing_size = _aspect_value(aspects, "Size")
+        listing_system = _aspect_value(aspects, "Size System") or _aspect_value(aspects, "Size Region")
+        listing_gender = (
+            _aspect_value(aspects, "Department")
+            or _aspect_value(aspects, "Gender")
+            or request.gender
+        )
+        size_normalization = normalize_size(
+            listing_size,
+            listing_system,
+            request.size_system,
+            listing_gender,
+        )
+        normalized_listing_size = canonical_alpha_size(
+            listing_size, listing_system, listing_gender
+        )
+        if normalized_listing_size:
+            aspects["Normalized Size"] = normalized_listing_size
+        availability = _availability(merged)
+        if unavailable:
+            availability = "UNAVAILABLE"
         return SearchListing(
             item_id=item_id,
             title=str(merged.get("title", "")),
@@ -184,16 +221,19 @@ class SearchService:
             condition=merged.get("condition"),
             buying_options=tuple(merged.get("buyingOptions") or ()),
             aspects=aspects,
-            availability=str(merged.get("estimatedAvailabilityStatus", "AVAILABLE")),
+            availability=availability,
             raw_summary=summary,
-            raw_detail=detail,
+            raw_detail=detail or None,
+            tax_price=_amount_string(merged.get("estimatedTax") or merged.get("tax")),
+            size_normalization=size_normalization.to_dict() if size_normalization else None,
         )
 
 
 def build_query(request: SearchRequest) -> str | None:
     if not request.text_description:
         return None
-    pieces = [request.text_description, request.size, request.brand, request.color, *request.keywords]
+    size_value = canonical_alpha_size(request.size, request.size_system, request.gender)
+    pieces = [request.text_description, size_value or request.size, request.brand, request.color, request.gender, *request.keywords]
     text = " ".join(piece.strip() for piece in pieces if piece and piece.strip())
     text = re.sub(r"\s+", " ", text).strip()
     return text[:100]
@@ -202,3 +242,37 @@ def build_query(request: SearchRequest) -> str | None:
 def _seed_query(listing: SearchListing) -> str:
     pieces = [listing.title, *[f"{key} {value}" for key, value in listing.aspects.items()]]
     return re.sub(r"\s+", " ", " ".join(piece for piece in pieces if piece).strip())[:100]
+
+
+def _aspect_value(aspects: dict[str, str], target: str) -> str | None:
+    target_key = re.sub(r"[^a-z]", "", target.casefold())
+    return next(
+        (value for key, value in aspects.items() if re.sub(r"[^a-z]", "", key.casefold()) == target_key),
+        None,
+    )
+
+
+def _amount_string(value: object) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("value") if value.get("value") is not None else value.get("amount")
+    if value is None:
+        return None
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        return None
+    return str(amount) if amount >= 0 else None
+
+
+def _availability(item: dict[str, Any]) -> str:
+    status = item.get("estimatedAvailabilityStatus")
+    if not status:
+        estimates = item.get("estimatedAvailabilities") or []
+        if estimates and isinstance(estimates[0], dict):
+            status = estimates[0].get("estimatedAvailabilityStatus")
+    return str(status or "AVAILABLE").upper()
+
+
+_UNAVAILABLE_STATUSES = {
+    "UNAVAILABLE", "OUT_OF_STOCK", "TEMPORARILY_OUT_OF_STOCK", "SOLD_OUT", "ENDED", "DELETED",
+}

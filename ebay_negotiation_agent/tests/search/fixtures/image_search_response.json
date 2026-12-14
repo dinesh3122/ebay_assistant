@@ -1,0 +1,12 @@
+{
+  "total": 1,
+  "itemSummaries": [
+    {
+      "itemId": "fixture-image-match-001",
+      "title": "Visually similar leather jacket",
+      "itemWebUrl": "https://www.ebay.com/itm/fixture-image-match-001",
+      "price": {"value": "105.00", "currency": "USD"},
+      "condition": "USED"
+    }
+  ]
+}

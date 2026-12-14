@@ -1,9 +1,17 @@
 import json
+from pathlib import Path
 import unittest
 
 from ebay_negotiation_agent.matching.service import MatchingService
 from ebay_negotiation_agent.market_intelligence import MarketIntelligenceService
-from ebay_negotiation_agent.search import EbayClient, SearchRequest, SearchService
+from ebay_negotiation_agent.search import EbayApiError, EbayClient, SearchRequest, SearchService
+from ebay_negotiation_agent.api import _display_price_label
+
+FIXTURES = Path(__file__).with_name("fixtures")
+
+
+def fixture(name):
+    return json.loads((FIXTURES / name).read_text())
 
 
 class FakeResponse:
@@ -85,6 +93,84 @@ class SearchServiceTests(unittest.TestCase):
         self.assertGreaterEqual(result.matches[0].match_score, 0)
         self.assertLessEqual(result.matches[0].match_score, 100)
         self.assertIn("zip%3d02139", transport.requests[1].headers["X-ebay-c-enduserctx"].lower())
+
+    def test_hydration_normalizes_size_and_keeps_shipping_and_tax_estimates(self):
+        class FixtureEbay:
+            def search_text_summaries(self, *args, **kwargs):
+                return fixture("item_search_response.json")["itemSummaries"]
+
+            def search_image_summaries(self, *args, **kwargs):
+                return []
+
+            def get_item(self, item_id, *, postal_code):
+                return fixture("item_detail_response.json")
+
+        request = SearchRequest(
+            "black leather jacket", None, "6", "02139", size_system="US", gender="Women"
+        )
+        result = SearchService(FixtureEbay(), matching=MatchingService()).search(request)
+
+        listing = result.listings[0]
+        self.assertEqual(listing.item_price, "90.00")
+        self.assertEqual(listing.shipping_price, "8.00")
+        self.assertEqual(listing.tax_price, "6.12")
+        self.assertEqual(listing.description, "Black leather jacket with silver hardware.")
+        self.assertEqual(listing.size_normalization["original_value"], "38")
+        self.assertEqual(listing.size_normalization["normalized_value"], "6/8")
+        self.assertEqual(listing.aspects["Size"], "38")  # preserve seller-provided value
+        self.assertEqual(listing.availability, "IN_STOCK")
+
+    def test_unavailable_detail_is_preserved_as_an_explicit_result_warning(self):
+        class UnavailableEbay:
+            def search_text_summaries(self, *args, **kwargs):
+                return fixture("item_search_response.json")["itemSummaries"]
+
+            def search_image_summaries(self, *args, **kwargs):
+                return []
+
+            def get_item(self, item_id, *, postal_code):
+                raise EbayApiError("not found", status_code=404)
+
+        result = SearchService(UnavailableEbay(), matching=MatchingService()).search(
+            SearchRequest("black leather jacket", None, "M", "02139")
+        )
+
+        self.assertEqual(len(result.listings), 1)
+        self.assertEqual(result.listings[0].availability, "UNAVAILABLE")
+        self.assertIn("LISTING_UNAVAILABLE:fixture-item-001", result.warnings)
+        self.assertIsNone(result.listings[0].raw_detail)
+
+    def test_missing_shipping_and_tax_stay_unknown(self):
+        class UnknownCostsEbay:
+            def search_text_summaries(self, *args, **kwargs):
+                summary = dict(fixture("item_search_response.json")["itemSummaries"][0])
+                summary.pop("shippingOptions", None)
+                return [summary]
+
+            def search_image_summaries(self, *args, **kwargs):
+                return []
+
+            def get_item(self, item_id, *, postal_code):
+                return {
+                    "itemId": item_id,
+                    "title": "Jacket",
+                    "price": {"value": "90.00", "currency": "USD"},
+                }
+
+        result = SearchService(UnknownCostsEbay(), matching=MatchingService()).search(
+            SearchRequest("jacket", None, "M", "02139")
+        )
+        listing = result.listings[0]
+        self.assertIsNone(listing.shipping_price)
+        self.assertIsNone(listing.tax_price)
+
+    def test_price_display_does_not_invent_unknown_shipping_or_tax(self):
+        self.assertEqual(
+            _display_price_label("90.00", "8.00", None),
+            "$90.00 + shipping/tax",
+        )
+        self.assertEqual(_display_price_label("90.00", None, None), "$90.00 + shipping/tax")
+        self.assertEqual(_display_price_label("90.00", "8.00", "6.12"), "$104.12 total")
 
     def test_search_output_can_feed_market_intelligence(self):
         transport = SearchTransport()
