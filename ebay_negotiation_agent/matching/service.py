@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import logging
 import math
 import re
 from typing import TYPE_CHECKING, Callable, Protocol, Sequence
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
+logger = logging.getLogger(__name__)
 
 
 def tokenize(text: str) -> list[str]:
@@ -30,8 +32,33 @@ def tokenize(text: str) -> list[str]:
 def listing_text(listing: "SearchListing") -> str:
     """Build the searchable text representation of one listing."""
 
-    parts = [listing.title, listing.short_description or "", listing.description or ""]
+    parts = [
+        listing.title,
+        listing.short_description or "",
+        listing.description or "",
+        listing.condition or "",
+        *listing.buying_options,
+    ]
     parts.extend(f"{key} {value}" for key, value in listing.aspects.items())
+    metadata = listing.listing_metadata
+    condition_description = metadata.get("condition_description")
+    if condition_description:
+        parts.append(str(condition_description))
+    for category in metadata.get("categories", ()):
+        if isinstance(category, dict) and category.get("category_name"):
+            parts.append(str(category["category_name"]))
+    product = metadata.get("product")
+    if isinstance(product, dict):
+        parts.extend(
+            str(product[field])
+            for field in ("title", "brand", "mpn")
+            if product.get(field)
+        )
+    if listing.size_normalization:
+        for key in ("original_value", "normalized_value"):
+            value = listing.size_normalization.get(key)
+            if value:
+                parts.append(str(value))
     return " ".join(part for part in parts if part)
 
 
@@ -51,6 +78,7 @@ class MatchEvidence:
     embedding_score: float | None
     resnet_score: float | None
     rrf_score: float
+    matched_terms: tuple[str, ...] = ()
     ranking_version: str = "matching-rrf-v1"
 
 
@@ -61,6 +89,29 @@ class MatchResult:
     match_score: float  # Public score from 0 to 100.
     match_label: str
     evidence: MatchEvidence
+
+
+@dataclass(frozen=True)
+class MatchContext:
+    """Structured search preferences added to lexical matching evidence."""
+
+    size: str | None = None
+    brand: str | None = None
+    color: str | None = None
+    condition: str | None = None
+    gender: str | None = None
+    keywords: tuple[str, ...] = ()
+
+    def query_terms(self) -> tuple[str, ...]:
+        terms = [
+            self.size,
+            self.brand,
+            self.color,
+            self.condition,
+            self.gender,
+            *self.keywords,
+        ]
+        return tuple(value for value in terms if value and value.strip())
 
 
 class ScoreProvider(Protocol):
@@ -123,10 +174,13 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
 class CohereEmbeddingProvider:
     """Cohere semantic scorer using query/document embedding input types."""
 
-    def __init__(self, api_key: str, model: str = "embed-v4.0") -> None:
+    def __init__(self, api_key: str, model: str = "embed-v4.0", client: object | None = None) -> None:
         if not api_key:
             raise ValueError("COHERE_API_KEY is required")
         self.model = model
+        if client is not None:
+            self.client = client
+            return
         try:
             import cohere  # type: ignore[import-not-found]
         except ImportError as exc:  # pragma: no cover - environment dependent
@@ -159,6 +213,8 @@ class CohereEmbeddingProvider:
         document_vectors = self._embed(
             [listing_text(listing) for listing in listings], "search_document"
         )
+        if len(document_vectors) != len(listings):
+            raise RuntimeError("Cohere returned a different number of document embeddings than listings")
         return {
             listing.item_id: cosine_similarity(query_vector, vector)
             for listing, vector in zip(listings, document_vectors)
@@ -204,7 +260,16 @@ class ResNet10ImageProvider:
 
 
 def rank_scores(scores: dict[str, float]) -> list[RankedItem]:
-    ordered = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+    # Zero and negative similarities do not provide positive evidence and must
+    # not earn an RRF contribution merely by being present in a provider map.
+    ordered = sorted(
+        (
+            (item_id, float(score))
+            for item_id, score in scores.items()
+            if isinstance(score, (int, float)) and math.isfinite(score) and score > 0
+        ),
+        key=lambda item: (-item[1], item[0]),
+    )
     return [RankedItem(item_id=item_id, score=score, rank=index) for index, (item_id, score) in enumerate(ordered, 1)]
 
 
@@ -239,14 +304,35 @@ class MatchingService:
         query: str,
         listings: Sequence["SearchListing"],
         query_image: bytes | None = None,
+        *,
+        semantic_query: str | None = None,
+        context: MatchContext | None = None,
     ) -> list[MatchResult]:
+        unique_listings: list["SearchListing"] = []
+        seen_item_ids: set[str] = set()
+        for listing in listings:
+            if listing.item_id not in seen_item_ids:
+                unique_listings.append(listing)
+                seen_item_ids.add(listing.item_id)
+        listings = unique_listings
+        if not listings:
+            return []
+
+        contextual_query = " ".join((query, *(context.query_terms() if context else ()))).strip()
         provider_scores: dict[str, dict[str, float]] = {
-            "bm25": self.bm25_provider.score(query, listings)
+            "bm25": self.bm25_provider.score(contextual_query, listings)
         }
-        if self.semantic_provider is not None:
-            provider_scores["embedding"] = self.semantic_provider.score(query, listings)
+        semantic_text = query if semantic_query is None else semantic_query
+        if self.semantic_provider is not None and semantic_text.strip():
+            try:
+                provider_scores["embedding"] = self.semantic_provider.score(semantic_text, listings)
+            except Exception:
+                logger.warning("Cohere scoring failed; continuing with available match signals")
         if query_image is not None and self.image_provider is not None:
-            provider_scores["resnet"] = self.image_provider.score(query_image, listings)
+            try:
+                provider_scores["resnet"] = self.image_provider.score(query_image, listings)
+            except Exception:
+                logger.warning("Image scoring failed; continuing with available match signals")
 
         provider_rankings = {
             name: rank_scores(scores) for name, scores in provider_scores.items()
@@ -273,6 +359,9 @@ class MatchingService:
                 embedding_score=scores.get("embedding", {}).get(listing.item_id),
                 resnet_score=scores.get("resnet", {}).get(listing.item_id),
                 rrf_score=rrf_score,
+                matched_terms=tuple(
+                    sorted(set(tokenize(contextual_query)) & set(tokenize(listing_text(listing))))
+                ),
             )
             normalized = rrf_score / max_score if max_score else 0.0
             label = "STRONG_MATCH" if normalized >= 0.67 else "POSSIBLE_MATCH" if normalized >= 0.34 else "WEAK_MATCH"

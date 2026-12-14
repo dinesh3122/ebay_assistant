@@ -63,6 +63,7 @@ class SearchListing:
     raw_detail: dict[str, object] | None = field(default=None, repr=False)
     tax_price: str | None = None
     size_normalization: dict[str, object] | None = None
+    listing_metadata: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
