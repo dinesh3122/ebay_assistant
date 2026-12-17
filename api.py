@@ -37,6 +37,7 @@ from .negotiate.state import (
     OfferKind,
 )
 from .search import EbayApiError, EbayClient, NoMatchQueryStore, SearchRequest, SearchService
+from .search.demo import DemoSearchService
 from .search.models import SearchListing, SearchResult
 from .search.pricing import display_price_label, market_price
 from .shared.models import Listing
@@ -157,9 +158,16 @@ class SearchPayload(BaseModel):
         return self
 
 
+def _demo_mode_enabled() -> bool:
+    return os.getenv("EBAY_DEMO_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @lru_cache(maxsize=1)
-def _services() -> tuple[SearchService, MarketIntelligenceService]:
+def _services() -> tuple[SearchService | DemoSearchService, MarketIntelligenceService]:
     load_dotenv(Path(__file__).with_name(".env"), override=False)
+    if _demo_mode_enabled():
+        return DemoSearchService(), MarketIntelligenceService()
+
     # This app serves the user's production Browse keyset by default. Set
     # EBAY_ENVIRONMENT=sandbox explicitly when a sandbox run is intended.
     os.environ.setdefault("EBAY_ENVIRONMENT", "production")
@@ -414,8 +422,19 @@ def create_app() -> FastAPI:
         match_by_id = {match.listing.item_id: match for match in result.matches}
         assessment_by_id = {assessment.item_id: assessment for assessment in report.assessments}
         search_id = uuid4().hex
+        demo_snapshot = None
+        session_postal_code = payload.postal_code
+        if isinstance(search_service, DemoSearchService):
+            snapshot = search_service.snapshot
+            demo_snapshot = {
+                "id": snapshot.snapshot_id,
+                "retrieved_at": snapshot.retrieved_at,
+                "fixed_query": snapshot.fixed_query,
+                "postal_code_context": snapshot.postal_code_context,
+            }
+            session_postal_code = snapshot.postal_code_context
         with _session_lock:
-            _search_sessions[search_id] = (result, report, payload.postal_code)
+            _search_sessions[search_id] = (result, report, session_postal_code)
         listings = []
         for listing in result.listings:
             match = match_by_id.get(listing.item_id)
@@ -433,15 +452,19 @@ def create_app() -> FastAPI:
                 }
             )
 
-        return {
+        response = {
             "search_id": search_id,
             "query": result.query_text,
+            "data_mode": "demo" if demo_snapshot is not None else "live",
             "searched_by": list(result.searched_by),
             "total_candidates": result.total_candidates,
             "warnings": list(result.warnings) + list(report.warnings),
             "listings": listings,
             "market": asdict(report),
         }
+        if demo_snapshot is not None:
+            response["demo_snapshot"] = demo_snapshot
+        return response
 
     @app.post("/api/negotiations")
     def start_negotiation(

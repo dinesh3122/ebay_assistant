@@ -225,12 +225,12 @@ class NegotiationContext:
 
     @property
     def target_item_price_limit(self) -> Money | None:
-        """Highest cent-denominated item price whose computed total is below target."""
+        """Offer ceiling, falling back to item price when all-in costs are unknown."""
 
         costs = self.available_cost_total
-        if costs is None:
-            return None
-        amount = self.target_total.amount - costs.amount - CENT
+        amount = self.target_total.amount - CENT
+        if costs is not None:
+            amount -= costs.amount
         if amount <= 0:
             return None
         return Money(amount, self.target_total.currency)

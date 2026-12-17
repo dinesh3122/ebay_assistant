@@ -18,6 +18,7 @@ function searchResponse(listings: unknown[] = [listing()]) {
   return {
     search_id: "search-1",
     query: "black leather jacket",
+    data_mode: "live",
     searched_by: ["image"],
     total_candidates: listings.length,
     warnings: [],
@@ -115,11 +116,32 @@ beforeEach(() => {
 });
 
 describe("search dashboard", () => {
+  it("labels fixed demo results and discloses their captured query and ZIP", async () => {
+    const demoResponse = searchResponse();
+    demoResponse.data_mode = "demo";
+    Object.assign(demoResponse, {
+      demo_snapshot: {
+        id: "ebay-image-search-orange-nike-polo-2026-12-12",
+        retrieved_at: "2026-12-13T03:11:07+00:00",
+        fixed_query: "orange Nike polo shirt M",
+        postal_code_context: "02139",
+      },
+    });
+    installFetch(demoResponse);
+    await submitSearch();
+
+    expect(await screen.findAllByText("Demo snapshot")).toHaveLength(2);
+    expect(screen.getByText(/captured eBay results for “orange Nike polo shirt M” \(ZIP 02139\)/i)).toBeTruthy();
+    expect(screen.getByText(/fixed dataset does not change when you edit the search inputs/i)).toBeTruthy();
+    expect(screen.queryByText("Live eBay search")).toBeNull();
+  });
+
   it("submits search inputs and displays result scores and condition warnings", async () => {
     const fetchMock = installFetch();
     await submitSearch();
 
     expect(await screen.findByText("Black leather jacket")).toBeTruthy();
+    expect(screen.getAllByText("Live eBay search")).toHaveLength(2);
     expect(screen.getByText("potential damage")).toBeTruthy();
     const searchCall = fetchMock.mock.calls.find(([url]) => String(url) === "/api/search");
     const request = JSON.parse(String(searchCall?.[1]?.body));
@@ -190,30 +212,34 @@ describe("search dashboard", () => {
     expect(await screen.findByText(/Seller-model negotiation · stopped/)).toBeTruthy();
   });
 
-  it("explains a cost-related pause without opening the decision trace", async () => {
-    const paused = negotiationResponse({
-      status: "awaiting_user",
-      state: "ask_user",
-      message: "Shipping or tax is unknown, so a safe item-price offer cannot be calculated.",
+  it("keeps the simulation running and explains the item-price fallback when costs are unknown", async () => {
+    const running = negotiationResponse({
+      status: "completed",
+      state: "accept",
+      message: "The seller's item price is below target; the all-in total remains unavailable.",
       shipping_estimate_missing: true,
       tax_estimate_missing: true,
-      offers_sent: 0,
-      offers_remaining: 5,
-      offer_history: [],
+      offers_sent: 1,
+      offers_remaining: 4,
+      latest_buyer_offer: { price: 40, estimated_total: null, currency: "USD" },
+      offer_history: [
+        { offer_id: "buyer-offer-1", actor: "buyer", price: 40, estimated_total: null, currency: "USD", message: "Opening offer", created_at: "2026-12-14T10:00:00+00:00", status: "COUNTERED" },
+      ],
       trace: [],
     });
     const user = userEvent.setup();
-    installFetch(searchResponse(), paused);
+    installFetch(searchResponse(), running);
     await submitSearch(user);
     await user.click(await screen.findByRole("button", { name: /Start negotiation/i }));
     await user.type(screen.getByLabelText("Target total (item + shipping + tax)"), "100");
     await user.click(screen.getByLabelText(/I confirm this target/i));
     await user.click(screen.getByRole("button", { name: /Confirm & start/i }));
 
-    const pauseNotice = await screen.findByRole("alert");
-    expect(pauseNotice.textContent).toContain("Shipping or tax is unknown");
-    expect(screen.getByText("Agent decision details").closest("details")?.open).toBe(false);
-    await user.click(screen.getByRole("button", { name: "Stop simulation" }));
-    expect(await screen.findByText(/Seller-model negotiation · stopped/)).toBeTruthy();
+    expect(await screen.findByRole("progressbar", { name: "Negotiation offer progress" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const details = screen.getByText("Agent decision details");
+    expect(details.closest("details")?.open).toBe(false);
+    await user.click(details);
+    expect(screen.getByText(/simulation compares item price with the target/)).toBeTruthy();
   });
 });

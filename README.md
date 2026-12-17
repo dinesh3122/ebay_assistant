@@ -10,8 +10,23 @@ purchases.
 The demo needs Python, Node.js/npm, and an internet connection for the browser
 to load listing photos. It does **not** need eBay, Cohere, or OpenAI API keys.
 
-The commands below assume your terminal is in the directory that contains the
-`ebay_negotiation_agent` repository folder.
+### Get or update the repository
+
+Run these from the directory where you want the repository folder to live.
+For a first-time setup:
+
+```bash
+git clone https://github.com/dinesh3122/ebay_assistant.git ebay_negotiation_agent
+```
+
+To update an existing clone:
+
+```bash
+git -C ebay_negotiation_agent pull origin main
+```
+
+The startup commands below assume your terminal is in the directory that
+contains the `ebay_negotiation_agent` folder.
 
 ### 1. Set up and start the backend
 

@@ -256,8 +256,7 @@ class DeterministicNegotiationEngine:
             or offer.amount > cap.amount
             or offer.amount >= self.state.current_seller_item_price.amount
             or (last_buyer is not None and offer.amount <= last_buyer.amount)
-            or total is None
-            or total.amount >= self.state.target_total.amount
+            or (total is not None and total.amount >= self.state.target_total.amount)
         ):
             return self._decision(
                 DecisionAction.STOP,

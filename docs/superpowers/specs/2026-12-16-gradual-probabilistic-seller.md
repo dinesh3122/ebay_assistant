@@ -20,3 +20,12 @@ Give the local seller simulation varied, gradual responses so seller counters ca
 ## Boundaries
 
 The deterministic negotiation policy remains responsible for buyer offer limits, target checks, approvals, and listing availability. Seller randomness only chooses the mock seller's response and counter price.
+
+## Implementation status (2026-12-17)
+
+Implemented in the local seller model. Current implementation and test sources
+of truth are `negotiate/seller.py`, `api.py`,
+`tests/negotiate/test_seller.py`, and the seller-seeding coverage in
+`tests/test_negotiation_api.py`. The API seeds each mock seller with its
+negotiation ID; the model remains local to `MockOfferApi`. The requirements
+above are retained as the dated design record.

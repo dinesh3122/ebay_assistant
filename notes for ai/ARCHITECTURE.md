@@ -1,199 +1,126 @@
 # Architecture
 
-The application has five domain services and one shared platform service:
+## Runtime status
 
-1. Search
-2. Matching
-3. Market Intelligence
-4. Negotiate
-5. Transaction
-6. Auth
+This document separates the current implementation from planned service boundaries. As of 2026-12-17, the application runs as one React frontend and one FastAPI process. The Python package directories are in-process modules, not separately deployed services.
 
-The services are logical Python boundaries in the initial implementation, not separately deployed microservices.
+Implemented API routes:
 
-The Python package mirrors these boundaries: `auth/`, `search/`, `matching/`,
-`market_intelligence/`, `negotiate/`, and `transaction/`. Shared domain types
-live in `shared/`; the transaction package is currently a boundary placeholder.
+- GET /health
+- POST /api/search
+- POST /api/negotiations
+- GET /api/negotiations/{negotiation_id}
+- POST /api/negotiations/{negotiation_id}/stop
+
+There is no user-login route or live transaction route.
 
 ## Runtime shape
 
-```text
+~~~text
 React frontend
       |
       v
-FastAPI application boundary
+FastAPI application (api.py)
       |
-      +--> Auth service
-      +--> Search service ----> eBay Browse search / search by image APIs
-      +--> Matching service
-      +--> Market Intelligence
-      +--> Negotiate service
-      +--> Transaction service ----> eBay offer / purchase APIs
+      +--> Search mode selection
+      |      +--> DemoSearchService --> saved 40-listing Browse snapshot
+      |      +--> SearchService --> Auth application token --> eBay Browse
+      |                              |
+      |                              +--> MatchingService
       |
-      v
-    SQLite
-```
+      +--> MarketIntelligenceService
+      |
+      +--> local negotiation API
+             +--> DeterministicNegotiationEngine
+                    +--> deterministic policy and market-aware strategy
+                    +--> MockOfferApi --> MockSellerModel
 
-### FastAPI
+Process memory:
+  search sessions and negotiation runs
 
-FastAPI is the backend HTTP boundary and backend-for-frontend. It should:
+SQLite:
+  live Search no-match query context only
+~~~
 
-- Validate frontend requests.
-- Authenticate the application session.
-- Call the Python services directly.
-- Serialize typed response models for React.
-- Never expose eBay access or refresh tokens.
-- Provide search, listing, market-analysis, auth, and negotiation endpoints.
+Search, Matching, Market Intelligence, and Negotiate are logical module boundaries called directly within the FastAPI process. The transaction package contains a local mock adapter; it does not perform live eBay actions.
 
-### React
+## FastAPI and search modes
 
-React is the presentation layer. It owns UI state and interaction state, but not eBay API calls, market calculations, target checks, or negotiation policy.
+FastAPI validates requests, selects the search mode, calls the Python modules, and builds JSON responses for React. It does not authenticate a user session. It does not return eBay tokens or raw Browse payloads.
 
-## Auth service
+A truthy EBAY_DEMO_MODE value selects DemoSearchService. Otherwise, api.py constructs the live SearchService and requires eBay application credentials. The demo service loads the saved snapshot at frontend/src/data/ebay_image_search_snapshot.json. It returns the same 40 listings and saved matching evidence for every valid search request; submitted description, image, size, ZIP, and refinements do not change the captured result set. The response identifies the captured query and ZIP. The browser can load the snapshot's public eBay image URLs.
 
-Auth owns eBay account connection state and token lifecycle.
+The live path uses the direct eBay Browse API. Search uses image search when an image is supplied and text search when no image is supplied. If both text and image are supplied, image search supplies the candidate pool; the original description and attributes are still passed to Matching. Candidate items are hydrated through Browse item details before ranking.
 
-- Browse search, image search, and item retrieval use an application access token from the client-credentials grant.
-- User-owned operations use a user access token from the authorization-code grant.
-- Refresh tokens are encrypted and stored only by Auth.
-- Access tokens may be cached server-side until expiry.
-- React receives application session state, not eBay tokens. User login is deferred for the initial read-only and seller-model phases.
-- Auth stores eBay user identity, granted scopes, token expiry, connection status, and environment.
+The live SearchService records a query in SQLite only when it returns no listings and a NoMatchQueryStore is configured. The demo path does not use this store. See Data Contracts for exact request, response, and snapshot fields.
 
-## Search service
+### Live environment selection
 
-Search finds candidate jacket listings matching the user's text, image, required size, and optional filters.
+The live API path currently sets EBAY_ENVIRONMENT to production when the variable is unset. Set EBAY_ENVIRONMENT=sandbox explicitly to use Sandbox. This is the active API default documented in AGENTS.md and the run instructions.
 
-Responsibilities:
+## Module ownership in the current runtime
 
-- Convert text into a strong eBay query.
-- Call `GET /buy/browse/v1/item_summary/search`.
-- Call `POST /buy/browse/v1/item_summary/search_by_image`.
-- Apply eBay category, aspect, buying-option, pagination, and delivery filters.
-- Retrieve detailed listings when descriptions or shipping data are needed.
-- Hydrate candidate listings with `GET /buy/browse/v1/item/{item_id}` before final ranking.
-- Compare the user's unbounded natural-language description with listing title, short description, full description, and aspects.
-- Combine and deduplicate text and image results.
-- Preserve weak matches.
-- Recommend expanded parameters when no results are found.
+### Auth
 
-Search returns hydrated listings and match evidence, including description-match evidence. It does not score market value or initiate transactions.
+The auth module supplies application-token configuration and client-credentials authentication for live Browse requests. The application token is cached in memory for reuse. Demo mode does not construct Auth or the eBay client.
 
-## Matching service
+There is no eBay user-login flow, user token, stored eBay account identity, refresh-token persistence, or frontend auth session. Auth currently owns the application token lifecycle needed by the live read path, not account connection state.
 
-Matching ranks how well each hydrated listing matches the user's request. It
-receives Search results plus the original natural-language description, image
-match evidence, and normalized user attributes.
+### Search
 
-Responsibilities:
+Search builds a bounded text query from the description, normalized size, brand, color, gender, and keywords; it limits the eBay query text to 100 characters. It sends the postal code and category to Browse, retrieves item details, normalizes price, size, availability, descriptions, images, and allowlisted listing metadata, and then calls Matching.
 
-- Compare the user description with listing title, short description, full description, and aspects.
-- Combine text-match and image-match evidence.
-- Account for required size and optional brand, color, condition, gender, and keywords.
-- Return a match score, match label, matched terms, and ranking evidence.
-- Preserve weak matches rather than silently discarding them.
-- Rerank the visual-search candidate pool with BM25, Cohere semantic embeddings, and ResNet-10 image similarity using reciprocal rank fusion.
-- Preserve each component's rank and score in match evidence for debugging and later evaluation.
+Search does not own market scoring or negotiation policy. In live mode it re-fetches an item's availability before each simulated buyer offer. In demo mode it reads availability from the same saved snapshot.
 
-Matching does not evaluate market value, condition damage penalties, negotiation,
-or transaction eligibility.
+### Matching
 
-## Market Intelligence service
+Matching reranks the Search candidate pool. BM25 is always available. Cohere embeddings are enabled when COHERE_API_KEY is configured. ResNet-10 image similarity is configured by default and can be disabled or replaced with RESNET10_ENCODER_FACTORY. Image similarity is used only when a query image is present.
 
-Market Intelligence receives matched active listings and their prices from Matching. It creates a price distribution and records the active-listing evidence source.
+The current implementation uses weighted reciprocal-rank fusion: BM25 0.25, embedding 0.25, and ResNet 0.50, with k=60. Missing provider signals do not remove listings. The public score is normalized to 0-100 against the top fused result; the raw weighted RRF score and component ranks/scores are retained as evidence. DECISIONS.md records the same current weights and notes that an earlier equal-weight decision was superseded.
 
-Responsibilities:
+Demo mode uses the match scores and evidence saved with the snapshot; it does not invoke the live matching providers.
 
-- Normalize listing details, descriptions, images, prices, shipping, tax, condition, and size.
-- Account for condition, visual similarity, description similarity, and price.
-- Produce a similarity score and recommendation/deal score.
-- Produce condition warnings, especially potential damage warnings.
-- Explain the evidence behind scores and warnings.
-- Call OpenAI for condition review or structured interpretation where appropriate.
-- Represent insufficient data explicitly.
-- Use raw Matching RRF scores to select comparable listings with the initial threshold `raw_score >= 0.50 * top_raw_score`.
-- Use item price plus shipping for the active-market price distribution; exclude tax.
-- Return per-listing z-scores, price scores, condition assessments, recommendation scores from 0–100, and expansion seeds when the sample is too small.
-- Request seed-first expansion before controlled filter relaxation when fewer than 32 priced comparables are available.
+### Market Intelligence
 
-Market Intelligence uses the Browse active-listing adapter.
+MarketIntelligenceService runs in-process after Search. It consumes active SearchListing values and MatchResult values. Market calculations and condition findings are deterministic; condition findings are keyword heuristics over listing condition, title, short description, and description, not an LLM or image review.
 
-Market analysis requires at least 32 comparable items. If fewer are available, Search broadens retrieval using similar items. If no items are found, an autonomous-search job persists the query and checks eBay twice daily. If standard deviation is zero, condition findings determine the recommendation score instead of the z-score.
+The service selects active comparable listings using raw Matching scores and the threshold raw_score >= 0.50 * top_raw_score. Market price is item price plus shipping; tax is excluded. A comparable must have both item price and shipping known. The default minimum sample is 32. If the sample is still small and the live Search service supports it, Market Intelligence asks Search for one seed-based expansion using up to ten high-ranked listings. It does not relax filters.
 
-## Negotiate service
+The expansion affects the Market Intelligence report and its market statistics. The current /api/search response still builds its top-level listings array from the initial SearchResult, so newly expanded listings are not added to the visible listing cards. DemoSearchService has no expansion methods and never fetches additional listings.
 
-Negotiate owns typed negotiation state, deterministic policy, and market-informed offer strategy. The active FastAPI route runs against the local `MockOfferApi` and seller model.
+A zero standard deviation makes the condition score the recommendation score. Otherwise, the service derives a price score from the z-score and scales it by the condition score. Unknown shipping prevents a listing from entering the priced comparable sample.
 
-Responsibilities:
+### Negotiate
 
-- Read listing and Market Intelligence evidence.
-- Decide Continue, Ask user, Accept, or Stop with deterministic policy.
-- Select an offer only inside the policy-approved range, using market evidence and seller concession history.
-- Interpret seller responses and counters; keep seller claims distinct from observed facts.
-- Track one target total, negotiation state, and the five-buyer-offer limit.
-- Enforce the one-active-negotiation rule.
-- Request user attention when required.
-- Preserve the transcript and audit trail.
+The active negotiation route uses negotiate/state.py, policy.py, strategy.py, and engine.py. It creates a DeterministicNegotiationEngine with a MarketAwareOfferStrategy, a MockOfferApi, and a seeded MockSellerModel. The engine records offer history and an audit trace in its in-memory state.
 
-Deterministic policy—not an LLM—controls actions, target checks, offer count, availability, and approvals. An optional future LLM may interpret seller messages or draft wording only after policy has chosen the action and allowed range; its output must be validated before use. The local mock accepts a seller counter only when the verifiable all-in total is strictly below the user's target. It cannot make a purchase.
+The user submits one target_total and explicit confirmed=true to start. That confirmation authorizes only simulated buyer offers and simulated acceptance of a seller counter below the target. Every buyer offer is checked against the target comparison limit, the current seller item price, the five-offer limit, and fresh listing availability. No real offer, acceptance, purchase, or charge is made.
 
-## Transaction service
+When both shipping and tax are known, the simulation compares all-in totals with the target. If either is unknown, the simulation falls back to item price alone; the displayed estimated total stays null. This fallback does not establish that the eventual all-in amount is below target.
 
-Transaction is the only service allowed to perform purchase-related eBay actions.
+The current API permits only one active negotiation across the FastAPI process, which is stricter than one active negotiation per search. Negotiation state is not durable.
 
-Responsibilities:
+When a run enters `awaiting_user`, React displays the reason and stop/restart guidance. There is no endpoint to submit a reason-specific approval or resume that run.
 
-- Send eligible offers.
-- Retrieve or receive seller counters and offer status.
-- Accept, decline, or counter offers when the authorized eBay API supports it.
-- Make purchases only after explicit user approval.
-- Check listing availability before side-effecting actions.
-- Enforce authorization, target, idempotency, and safety checks.
-- Record every attempted and completed action.
+### Transaction
 
-Transaction accepts typed commands, never free-form model instructions.
+transaction/offer_api.py currently provides MockOfferApi, an in-memory, contract-shaped simulator. It can create mock offers and accept mock seller counters, but it performs no network requests and creates no purchase. There is no Transaction service wired to live eBay offer or purchase APIs.
 
-## Service communication
+## Process lifetime and persistence
 
-Services communicate through direct Python calls inside the FastAPI process initially. Each service exposes typed Python interfaces. Network service boundaries can be introduced later if scaling or independent deployment requires them.
+The API stores search sessions and negotiation runs in module-level Python dictionaries. A search_id is valid only in the process that created it. Negotiation events, transcripts, approvals, and run status are also in memory and are lost when the process restarts. FastAPI BackgroundTasks starts the local engine after the start response; there is no durable job queue, worker, or cross-process coordination.
 
-## Sync versus async
+The only current SQLite use is Search's no-match query store. It records the original text and image input, size, postal code, category, and remaining request filters for future retry support. No retry worker or twice-daily search job is implemented. The demo snapshot itself is a checked-in JSON file, not a database record.
 
-### Synchronous
+## Planned architecture, not current runtime
 
-- Auth login callback and token refresh
-- Text/image search request
-- Listing retrieval
-- Market Intelligence analysis for a completed search
-- Transaction validation immediately before an action
-- Listing availability validation immediately before every offer
+The package layout reserves boundaries for future work:
 
-### Asynchronous or job-based
+- Transaction may later own authorized live eBay offers and purchase-related operations.
+- Auth may later add user login and account state.
+- Durable SQLite persistence may later cover search sessions, negotiations, and audit history.
+- Background workers, notifications, autonomous search, and tool wrappers are roadmap items, not active runtime components.
+- The older tool-calling negotiation agent and its LLM helpers are not used by the active FastAPI negotiation route. No LLM chooses or authorizes current negotiation actions.
+- Market Intelligence does not call OpenAI or another condition-review LLM.
 
-- Long-running negotiation runs
-- Seller-response waiting
-- Notification processing
-- Search monitoring, if added later
-- Fixture capture and bulk data processing
-
-FastAPI should return a negotiation run ID for long-running negotiation work. React can poll or subscribe to status updates while the negotiation service persists state.
-
-## Persistence
-
-SQLite is the initial database. Service ownership is logical within one database:
-
-- Auth owns account connections, scopes, token metadata, and connection status.
-- Search owns search sessions, interpreted queries, raw references, and normalized listings.
-- Market Intelligence owns market snapshots, comparison sets, scores, and warnings.
-- Negotiate owns negotiations, events, transcripts, approvals, and agent runs.
-- Transaction owns transaction attempts, idempotency keys, results, and side-effect audit records.
-
-## OpenAI ownership
-
-- Market Intelligence calls OpenAI for condition review and structured listing interpretation.
-- Negotiation may call OpenAI for seller-message interpretation and explanation only after deterministic policy has selected the permitted action and price range. Model output cannot authorize or execute an offer or acceptance. This capability remains a later plan phase.
-- Search should remain deterministic after input interpretation and should not use an agent to select or execute transactions.
-
-## Existing prototype alignment
-
-The active HTTP negotiation path uses `negotiate/state.py`, `negotiate/policy.py`, `negotiate/strategy.py`, and `negotiate/engine.py`. The older tool-calling agent remains a prototype and is not used by the active API flow. See `notes for ai/NEGOTIATION_AGENT_PLAN.md` for rebuild phases and status.
+Keep these items labeled as planned until an implementation and API contract exist.

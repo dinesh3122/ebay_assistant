@@ -1,3 +1,5 @@
+import pytest
+
 from ebay_negotiation_agent import api
 from ebay_negotiation_agent.market_intelligence.market import (
     ConditionAssessment,
@@ -12,7 +14,7 @@ from ebay_negotiation_agent.transaction.offer_api import MockOfferApi
 from fastapi.testclient import TestClient
 
 
-def seed_search(monkeypatch, *, tax_price="5.00"):
+def seed_search(monkeypatch, *, shipping_price="10.00", tax_price="5.00"):
     listing = SearchListing(
         item_id="item-1",
         title="Black leather jacket",
@@ -21,7 +23,7 @@ def seed_search(monkeypatch, *, tax_price="5.00"):
         item_url="https://example.test/item-1",
         image_urls=("https://example.test/item-1.jpg",),
         item_price="80.00",
-        shipping_price="10.00",
+        shipping_price=shipping_price,
         currency="USD",
         condition="USED",
         buying_options=("FIXED_PRICE", "BEST_OFFER"),
@@ -158,8 +160,12 @@ def test_start_negotiation_requires_target_and_rejects_legacy_maximum_field(monk
     assert legacy_maximum.status_code == 422
 
 
-def test_unknown_tax_pauses_without_silently_treating_tax_as_zero(monkeypatch):
-    seed_search(monkeypatch, tax_price=None)
+@pytest.mark.parametrize(
+    ("shipping_price", "tax_price"),
+    [("10.00", None), (None, "5.00"), (None, None)],
+)
+def test_unknown_costs_do_not_pause_local_simulation_or_invent_total(monkeypatch, shipping_price, tax_price):
+    seed_search(monkeypatch, shipping_price=shipping_price, tax_price=tax_price)
     client = TestClient(api.create_app())
 
     response = client.post(
@@ -175,9 +181,13 @@ def test_unknown_tax_pauses_without_silently_treating_tax_as_zero(monkeypatch):
     assert response.status_code == 200
     started = response.json()
     final = client.get(f"/api/negotiations/{started['negotiation_id']}").json()
-    assert final["status"] == "awaiting_user"
-    assert final["offers_sent"] == 0
-    assert final["decision_reason_code"] == "unknown_all_in_costs"
+    assert final["status"] == "completed"
+    assert final["offers_sent"] > 0
+    assert final["decision_action"] == "accept"
+    assert final["shipping_estimate_missing"] is (shipping_price is None)
+    assert final["tax_estimate_missing"] is (tax_price is None)
+    assert final["latest_buyer_offer"]["estimated_total"] is None
+    assert final["offer_history"][-1]["estimated_total"] is None
 
 
 def test_legacy_budget_action_is_removed(monkeypatch):
@@ -189,6 +199,7 @@ def test_legacy_budget_action_is_removed(monkeypatch):
 
 def test_user_can_stop_a_paused_local_simulation_without_a_purchase(monkeypatch):
     seed_search(monkeypatch, tax_price=None)
+    monkeypatch.setattr(MockOfferApi, "simulateSellerResponse", lambda _self: None)
     client = TestClient(api.create_app())
     start = client.post(
         "/api/negotiations",
@@ -200,6 +211,7 @@ def test_user_can_stop_a_paused_local_simulation_without_a_purchase(monkeypatch)
         },
     )
     negotiation_id = start.json()["negotiation_id"]
+    assert client.get(f"/api/negotiations/{negotiation_id}").json()["status"] == "awaiting_user"
 
     stopped = client.post(f"/api/negotiations/{negotiation_id}/stop")
 

@@ -58,6 +58,13 @@ type ApiListing = {
 type SearchResponse = {
   search_id: string;
   query: string | null;
+  data_mode: "demo" | "live";
+  demo_snapshot?: {
+    id: string;
+    retrieved_at: string;
+    fixed_query: string;
+    postal_code_context: string;
+  };
   searched_by: string[];
   total_candidates: number;
   warnings: string[];
@@ -201,6 +208,8 @@ function App() {
   const [marketSummary, setMarketSummary] = useState<MarketSummary | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchedBy, setSearchedBy] = useState<string[]>([]);
+  const [dataMode, setDataMode] = useState<"demo" | "live" | null>(null);
+  const [demoSnapshot, setDemoSnapshot] = useState<SearchResponse["demo_snapshot"]>(undefined);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set());
@@ -328,6 +337,8 @@ function App() {
       }
       const result = payload as SearchResponse;
       setSearchId(result.search_id);
+      setDataMode(result.data_mode ?? "live");
+      setDemoSnapshot(result.demo_snapshot);
       setHasDismissedListing(false);
       setActiveNegotiations({});
       setListings(result.listings.map((item) => ({
@@ -398,7 +409,7 @@ function App() {
           <span>second look</span>
         </button>
         <div className="topbar-right">
-          <span className="snapshot-indicator"><i /> Live eBay search</span>
+          {dataMode && <span className="snapshot-indicator"><i /> {dataMode === "demo" ? "Demo snapshot" : "Live eBay search"}</span>}
           <span className="avatar">D</span>
         </div>
       </header>
@@ -425,6 +436,8 @@ function App() {
             hasDismissedListing={hasDismissedListing}
             marketSummary={marketSummary}
             searchQuery={searchQuery}
+            dataMode={dataMode ?? "live"}
+            demoSnapshot={demoSnapshot}
             searchedBy={searchedBy}
             likedIds={likedIds}
             onDismissListing={(id) => {
@@ -477,7 +490,7 @@ function App() {
 
 function SearchLoadingScreen({ previewUrl, description }: { previewUrl: string; description: string }) {
   return (
-    <section className="loading-page" aria-label="Searching eBay">
+    <section className="loading-page" aria-label="Loading search results">
       <div className="loading-card" role="status" aria-live="polite">
         <div className="loading-image-wrap">
           <img src={previewUrl} alt="Your search image" className="loading-image" />
@@ -488,7 +501,7 @@ function SearchLoadingScreen({ previewUrl, description }: { previewUrl: string; 
         <p className="loading-description">
           {description.trim() || "Searching from your reference image"}
         </p>
-        <p className="loading-detail">Searching eBay and comparing listings. This may take a little while.</p>
+        <p className="loading-detail">Loading listings and comparing results. This may take a little while.</p>
       </div>
     </section>
   );
@@ -594,7 +607,7 @@ function SearchPage({
         </div>
 
         <div className="form-submit-row">
-          <span className="snapshot-note"><span className="info-dot">i</span> Searches current eBay listings</span>
+          <span className="snapshot-note"><span className="info-dot">i</span> Uses the configured live or demo data source</span>
           <button type="submit" className="primary-button">See the results <span aria-hidden="true">→</span></button>
         </div>
         {error && <p className="search-error" role="alert">{error}</p>}
@@ -615,6 +628,8 @@ type ResultsPageProps = {
   hasDismissedListing: boolean;
   marketSummary: MarketSummary | null;
   searchQuery: string;
+  dataMode: "demo" | "live";
+  demoSnapshot: SearchResponse["demo_snapshot"];
   searchedBy: string[];
   likedIds: Set<string>;
   onDismissListing: (id: string) => void;
@@ -625,7 +640,7 @@ type ResultsPageProps = {
   onBack: () => void;
 };
 
-function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing, marketSummary, searchQuery, searchedBy, likedIds, onDismissListing, activeNegotiations, onStopNegotiation, onToggleLike, onStartNegotiation, onBack }: ResultsPageProps) {
+function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing, marketSummary, searchQuery, dataMode, demoSnapshot, searchedBy, likedIds, onDismissListing, activeNegotiations, onStopNegotiation, onToggleLike, onStartNegotiation, onBack }: ResultsPageProps) {
   const [filter, setFilter] = useState<"all" | "liked" | "strong" | "deals">("all");
   const [sort, setSort] = useState<"match" | "deal" | "price_low" | "price_high">("match");
   const eligibleListings = results.filter((item) => (item.match_score ?? 0) >= MATCH_SCORE_FLOOR);
@@ -670,10 +685,23 @@ function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing,
         <div className="summary-details">
           <span className="summary-label">SEARCHING FOR</span>
           <strong>{searchQuery || form.description.trim() || "Clothing you have in mind"}</strong>
-          <span className="summary-size">Size {form.size} · ZIP {form.postalCode}</span>
+          <span className="summary-size">
+            {dataMode === "demo" && demoSnapshot
+              ? `Captured ZIP ${demoSnapshot.postal_code_context} · fixed dataset`
+              : `Size ${form.size} · ZIP ${form.postalCode}`}
+          </span>
         </div>
-        <span className="frozen-label"><span>●</span> Live eBay search</span>
+        <span className="frozen-label"><span>●</span> {dataMode === "demo" ? "Demo snapshot" : "Live eBay search"}</span>
       </div>
+      {dataMode === "demo" && demoSnapshot && (
+        <div className="snapshot-disclosure" role="note" aria-label="Demo data notice">
+          <span className="disclosure-mark">i</span>
+          <p>
+            Captured eBay results for “{demoSnapshot.fixed_query}” (ZIP {demoSnapshot.postal_code_context}).
+            This fixed dataset does not change when you edit the search inputs.
+          </p>
+        </div>
+      )}
 
       <section className="market-overview" aria-label="Market summary">
         <div className="market-summary-card">
@@ -897,7 +925,7 @@ function ListingCard({
                 <span className="progress-note">
                   {negotiation.shipping_estimate_missing ? "Shipping" : ""}
                   {negotiation.shipping_estimate_missing && negotiation.tax_estimate_missing ? " and " : ""}
-                  {negotiation.tax_estimate_missing ? "Tax" : ""} estimate unavailable; the agent pauses rather than treating the missing cost as zero.
+                  {negotiation.tax_estimate_missing ? "Tax" : ""} estimate unavailable; this local simulation compares item price with the target and keeps the all-in total unavailable.
                 </span>
               )}
               <section className="negotiation-decision" aria-label="Negotiation decision details">

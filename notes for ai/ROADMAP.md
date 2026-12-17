@@ -2,13 +2,17 @@
 
 The project is developed in execution order. Each phase must have passing tests and a reviewable result before the next phase begins.
 
-## Negotiation agent rebuild status (2026-12-16)
+## Negotiation agent rebuild status (reconciled 2026-12-17)
 
-The detailed, controlling plan for the current negotiation rebuild is
+The detailed plan and recorded phase history for the current negotiation
+rebuild are in
 [`NEGOTIATION_AGENT_PLAN.md`](NEGOTIATION_AGENT_PLAN.md). Its phase numbers are
 separate from the broader product phases below. It supersedes older agent
 requirements in this roadmap that describe a separate maximum budget or let an
-LLM direct offers.
+LLM direct offers. For current runtime behavior, use the implementation and
+tests as the source of truth, with `DECISIONS.md` recording current product
+behavior; dated plans and specs preserve their original requirements and
+verification history.
 
 - Phase 0, reproduce and freeze the reported failures: complete. Equivalent
   regression coverage now targets the active deterministic engine.
@@ -19,16 +23,37 @@ LLM direct offers.
   remain provisional pending scenario evaluation.
 - Phase 4, constrained LLM assistance: deferred; the active path does not need
   an LLM to choose or authorize actions.
-- Phase 5, API and UI integration: complete for the current local-demo scope;
-  the target-only start/status/stop flow and pause explanation are tested.
-  Broader asynchronous polling and seller-scenario evaluation belongs to Phase 6.
+- Phase 5, API and UI integration: core target-only start/status/stop,
+  progress, history, and pause explanation are implemented. The phase remains
+  partial because reason-specific pause approval and resume controls are not
+  implemented. Broader asynchronous polling and seller-scenario evaluation
+  belongs to Phase 6.
 - Phase 6, scenario evaluation and strategy tuning: not started.
 
-The current flow takes one all-in target, accepts a simulated seller counter
-only when its known total is strictly below that target, and performs no live
-eBay offer, acceptance, purchase, or charge.
+The current flow takes one all-in target. When costs are known, it accepts a
+simulated seller counter only when its all-in total is strictly below that
+target. When shipping or tax is unknown, the local simulation compares the
+item price with the target and leaves the all-in total unavailable; this does
+not guarantee the eventual all-in price is below target. The local seller
+model uses a per-negotiation seed for gradual probabilistic responses. No live
+eBay offer, acceptance, purchase, or charge is made. The active API permits
+only one negotiation at a time across the process.
+
+## Local search demo mode (2026-12-17)
+
+Status: Implemented for the local dashboard. `EBAY_DEMO_MODE=true` replays the
+saved 40-listing eBay Browse snapshot without credentials or eBay API calls;
+the browser may load photos from the public eBay image CDN. The results page
+discloses the captured query and ZIP. Set the variable to `false` to select the
+existing live Browse path. The negotiation service and its local seller
+simulation are identical in both modes.
 
 ## Phase 0A — Sandbox application authorization
+
+Status: Complete for read-only application-token authorization. The original
+plan below says Sandbox should be the development default, but the active API
+currently defaults to production; set `EBAY_ENVIRONMENT=sandbox` to select
+Sandbox. The user-login and user-token work remains deferred.
 
 ### Goal
 
@@ -48,7 +73,7 @@ Enable the backend to authenticate read-only eBay Sandbox API requests without e
 - Tokens never appear in frontend responses or logs.
 - Auth tests cover token reuse, expiry refresh, malformed responses, and authentication failures.
 
-User login, user tokens, refresh-token encryption, and eBay account identity are deferred. Production application credentials are supported, but Sandbox remains the default for development.
+User login, user tokens, refresh-token encryption, and eBay account identity are deferred. Production application credentials are supported and are the active API default; Sandbox is selected explicitly.
 
 ## Phase 0B — Search service
 
@@ -71,7 +96,9 @@ Establish reliable direct eBay US read APIs and a deterministic search flow.
 - Define size normalization and cross-system size correlation.
 - Handle pagination, rate limits, retries, unavailable listings, and API errors.
 - Store sanitized API response fixtures for deterministic tests.
-- Require postal code and persist the search image and query context for autonomous search.
+- Require postal code for shipping/tax estimates. No-match query context is
+  persisted under Phase 0D for future retry support; autonomous retries are
+  deferred.
 
 ### Exit criteria
 
@@ -112,6 +139,14 @@ Rank hydrated eBay listings by how well they match the user's natural-language d
 
 ## Phase 0D — Market Intelligence service
 
+Status: Core deterministic analysis is implemented and tested. Market
+statistics, keyword-based condition flags, insufficient-sample reporting,
+seed-based expansion, and no-match query persistence exist. Current gaps:
+seed-expanded listings can affect the market report without appearing as
+selectable result cards, controlled filter relaxation is absent, and no
+scheduled no-match retry runs. The deterministic condition check does not use
+an LLM or inspect images for damage.
+
 ### Goal
 
 Analyze active search listings deterministically and produce understandable market recommendations.
@@ -140,6 +175,14 @@ Analyze active search listings deterministically and produce understandable mark
 
 ## Phase 1 — React user interface
 
+Status: Implemented for the current local dashboard. It connects to FastAPI,
+shows search results, market summary and histogram, scores, flags, filters,
+sorting, and negotiation progress/history. The UI always submits an image
+(uploaded or bundled), so text-only search is available through the API but
+not exposed as a UI-only input path. The current pause UI explains
+`awaiting_user` and offers stop/restart guidance; reason-specific approval and
+resume controls remain unfinished.
+
 ### Goal
 
 Make the deterministic search and market-intelligence flow fully clickable.
@@ -151,7 +194,7 @@ Make the deterministic search and market-intelligence flow fully clickable.
 - Display the interpreted query, active listings, price distribution, scores, and warnings.
 - Add no-match and weak-match states.
 - Add the negotiation start screen and single all-in target prompt.
-- Display deterministic seller-model progress, with decision details and offer history available on demand.
+- Display negotiation progress, with decision details and offer history available on demand. Buyer policy and strategy are deterministic; seller replies use the seeded probabilistic mock model.
 
 ### Exit criteria
 
@@ -160,6 +203,9 @@ Make the deterministic search and market-intelligence flow fully clickable.
 - Frontend tests cover inputs, results, warnings, empty states, and negotiation status.
 
 ## Phase 2 — Tool wrappers
+
+Status: Not implemented. The active API and negotiation engine call the
+in-process Python modules directly; there is no validated tool-wrapper layer.
 
 ### Goal
 
@@ -179,6 +225,13 @@ Expose approved service capabilities through validated agent tools.
 
 ## Phase 3 — Negotiation service
 
+Status: Implemented as an in-process deterministic negotiation engine, policy,
+and market-aware strategy integrated with the local MockOfferApi and seeded
+probabilistic mock seller.
+There is no separate deployed Negotiate service or live Transaction adapter.
+The API currently allows one active run across the process; the product
+decision remains one active negotiation per search.
+
 ### Goal
 
 Create the Negotiate service around the existing negotiation prototype.
@@ -193,10 +246,13 @@ Create the Negotiate service around the existing negotiation prototype.
 
 ### Exit criteria
 
-- The service completes deterministic negotiations with the existing seller model.
+- The service completes bounded, replayable negotiations with the existing seeded seller model.
 - Budget, approval, offer-count, and listing-availability tests pass.
 
 ## Phase 4 — Connect the negotiation agent to tools
+
+Status: Not implemented. The older tool-calling agent is retained as a
+prototype and is not used by the active HTTP/UI flow.
 
 ### Goal
 
@@ -215,6 +271,10 @@ Connect the negotiation agent to validated tools without weakening deterministic
 - The agent cannot bypass target, approval, offer-count, or one-active-negotiation rules.
 
 ## Phase 5 — Negotiation evaluations
+
+Status: Not started as a repeatable scenario-evaluation phase. Unit and API
+tests cover core seller, policy, strategy, and integration behavior, but the
+scenario comparisons and tuning report below have not been produced.
 
 ### Goal
 

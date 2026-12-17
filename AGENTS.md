@@ -21,9 +21,9 @@ The `notes for ai` files describe intended behavior. Existing code and tests des
 - Frontend: TypeScript
 - Keep clear interfaces between the frontend, Python services, eBay integration, and LLM tools.
 - Use direct eBay APIs; do not introduce Composio.
-- Phase 0A supports Sandbox and production application tokens; default to Sandbox during development and do not add user-login flows yet.
-- Treat Auth as the owner of eBay account state and token lifecycle.
-- Use SQLite for the initial persistence layer.
+- Phase 0A supports Sandbox and production application tokens. The active API selects production by default; set `EBAY_ENVIRONMENT=sandbox` explicitly to use Sandbox. User-login flows are not implemented.
+- Auth currently owns the eBay application-token lifecycle; user login and eBay account state are not implemented.
+- SQLite is the selected persistence direction. Today, only live Search no-match query context is stored there; search sessions and negotiation runs remain in process memory.
 - Prefer existing abstractions over introducing new dependencies.
 
 ## Package layout
@@ -32,7 +32,7 @@ The `notes for ai` files describe intended behavior. Existing code and tests des
 - `search/` — eBay Browse adapters and search behavior.
 - `matching/` — user-to-listing relevance ranking.
 - `market_intelligence/` — deterministic market statistics and deal assessment.
-- `negotiate/` — negotiation agent, seller model, and LLM signal judge.
+- `negotiate/` — active typed negotiation state, deterministic policy, market-aware strategy, loop engine, and probabilistic mock seller; the older tool-calling agent and LLM signal judge are prototype code, not used by the active HTTP flow.
 - `transaction/` — reserved boundary for future eBay offers and purchases.
 - `shared/` — domain models and sanitized development fixtures shared by services.
 - `tests/` — tests grouped by service.
@@ -48,7 +48,7 @@ The `notes for ai` files describe intended behavior. Existing code and tests des
 - Do not add bidding, parallel negotiations, or automatic purchasing unless the project decisions are explicitly updated first.
 - Preserve auditability for offers, counters, approvals, failures, and state changes.
 - Never place secrets, API keys, payment information, or real account data in source files or fixtures.
-- Market Intelligence must use Browse active listings.
+- In live mode, Market Intelligence must use active Browse listings. Demo mode may analyze the saved Browse snapshot and must disclose that its records are not refreshed.
 
 ## Test-driven development flow
 
@@ -79,12 +79,12 @@ For every planned change:
 
 - Display eligible listings to the user first.
 - The user selects one listing and clicks `Start negotiation`.
-- Starting negotiation prompts the user for a budget.
-- The budget is required before any offer can be sent.
-- Starting negotiation authorizes offers up to the initial budget, defined as item price plus shipping plus tax.
-- Enforce the five-buyer-offer limit and one-active-negotiation rule in deterministic code.
-- Validate listing availability immediately before every offer.
-- Require explicit user approval before any action that could create a purchase or charge.
+- The user selects a listing and enters one all-in target total before starting negotiation; there is no separate maximum-price field.
+- Confirmation authorizes the local `MockOfferApi` seller simulation only. The deterministic policy limits buyer offers to five and automatically accepts only simulated seller counters below the target under the current cost rules.
+- If shipping or tax is unknown, keep the all-in total unknown and use item price as the simulation's comparison fallback; the UI must disclose that the total is unavailable.
+- Enforce one active negotiation at a time across the API process.
+- Validate listing availability immediately before every simulated buyer offer, using live Browse availability in live mode and saved availability in demo mode.
+- The active flow must never call real eBay offer, acceptance, purchase, or checkout APIs. Any future action that could create a purchase or charge requires separate explicit user approval.
 
 ## Pricing display
 

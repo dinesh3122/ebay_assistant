@@ -10,6 +10,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-16-gradual-probabilistic-seller.md`
 
+**Status (2026-12-17):** Implementation is present in the local seller model,
+API wiring, and tests named below. The checked steps record completion of this
+plan; current implementation behavior is authoritative in those code and test
+files. The plan records no commit, and no live eBay action is enabled.
+
 ## Global Constraints
 
 - Keep the seller model local to the existing `MockOfferApi` simulation.

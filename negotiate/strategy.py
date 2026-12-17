@@ -94,13 +94,11 @@ class MarketAwareOfferStrategy:
 
     def _opening_offer(self, state: NegotiationContext, currency: str, cap: Decimal) -> Money | None:
         market = state.market_distribution
-        if market is None:
+        shipping = state.listing.shipping.amount
+        if market is None or shipping is None:
             amount = state.target_item_price_limit
             raw = amount.amount * Decimal("0.50") if amount is not None else Decimal("0")
         else:
-            shipping = state.listing.shipping.amount
-            if shipping is None:
-                return None
             if (
                 market.sample_size >= self.minimum_reliable_samples
                 and market.confidence >= self.minimum_reliable_confidence

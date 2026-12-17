@@ -1,28 +1,49 @@
 # Second Look frontend
 
-The React dashboard sends the description, reference image, size, and ZIP code
-to the FastAPI `POST /api/search` endpoint. It renders live listings, matching
-and deal scores, market summary statistics, and the price histogram returned by
-the Python services. The bundled image and initial description come from the
-sanitized sample fixture in `tests/search/image.png` and are starter values;
-you can replace the image and edit the description before searching. The
-results view only shows listings with a match score of 50/100 or higher.
+The React dashboard sends the editable description, a reference image, size,
+and ZIP code to the FastAPI `POST /api/search` endpoint. It always sends an
+image: the selected file or the bundled default. The backend also accepts
+text-only requests, but the current dashboard does not expose that flow. The
+default image is `src/assets/search-reference.png`; the starting description,
+size, and ZIP come from `src/data/ebay_image_search_snapshot.json`. You can
+replace the image and edit the description before searching. The results view
+filters out listings with a match score below 50/100.
 
-The browser only displays returned listing data. For negotiation, the user
-enters one all-in target total. The deterministic agent runs against the local
-mock seller, automatically accepting a seller counter only when its known
-total is strictly below that target. Decision details, the decision trace, and
-offer history start collapsed. No live eBay offer, acceptance, purchase, or
-charge is made.
+Search results come from the configured data mode. Demo mode replays the same
+saved 40-listing eBay Browse snapshot regardless of the submitted description,
+image, size, or ZIP, and the results page shows the snapshot's captured query
+and ZIP. Listing photos may load from eBay's public image CDN. Live mode uses
+the eBay Browse service.
+
+The frontend renders the listing and market data returned by the API. For
+negotiation, the user enters and confirms one target total. The deterministic
+policy and strategy run against the seeded probabilistic local mock seller and
+make no live eBay offer, acceptance, purchase, or charge. With known shipping and tax, it accepts a
+counter only when its all-in total is strictly below the target. If either cost
+is unknown, it compares item price with the target and keeps the all-in total
+unavailable; this fallback does not guarantee the eventual all-in total is
+below target. The API accepts negotiation starts only for listings with the
+`BEST_OFFER` buying option and permits one active negotiation across the
+running API instance.
+Decision details, the nested decision trace, and offer history start collapsed.
+If a run pauses for user attention, the UI explains the reason and directs the
+user to stop and restart; a reason-specific resume action is not implemented.
 
 ## Run locally
 
-Start the backend from the directory containing the `ebay_negotiation_agent`
-folder:
+From the directory containing the `ebay_negotiation_agent` folder, install the
+backend dependencies and copy the example configuration. The example enables
+credential-free demo mode. If `.env` already exists, set
+`EBAY_DEMO_MODE=true` in it instead of replacing it.
 
 ```bash
+pip install -r ebay_negotiation_agent/requirements.txt
+cp -n ebay_negotiation_agent/.env.example ebay_negotiation_agent/.env
 uvicorn ebay_negotiation_agent.api:app --reload --host 127.0.0.1 --port 8000
 ```
+
+No eBay credentials are needed in demo mode. Set `EBAY_DEMO_MODE=false` to use
+live search; live mode requires `EBAY_APP_ID` and `EBAY_CERT_ID`.
 
 Then run the frontend from this directory:
 

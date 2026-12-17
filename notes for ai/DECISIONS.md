@@ -9,18 +9,18 @@
 - Initial persistence: SQLite.
 - Direct eBay API adapters are preferred over Composio.
 - Matching is a separate service from Search. Search retrieves and hydrates listings; Matching ranks user-to-listing relevance; Market Intelligence evaluates deal quality.
-- Matching reranks the visual-search candidate pool with equal-weight classic RRF over BM25, Cohere text embeddings, and an open-source ResNet-10 image encoder. The baseline factory is `timm/resnet10t.c3_in1k`, using its pooled pre-classifier feature vector and model-provided evaluation transforms. Missing signals are allowed and do not remove a listing.
+- Current Matching v2 reranks the visual-search candidate pool with weighted RRF over BM25, Cohere text embeddings, and an open-source ResNet-10 image encoder. The weights are BM25 `0.25`, Cohere `0.25`, and ResNet-10 `0.50`. The baseline factory is `timm/resnet10t.c3_in1k`, using its pooled pre-classifier feature vector and model-provided evaluation transforms. Missing signals are allowed and do not remove a listing.
 - BM25 uses the original description plus required size and supplied brand, color, condition, gender, and keywords. Cohere receives the original description as `search_query` and full hydrated listing text as `search_document`. The Cohere model and ResNet-10 checkpoint/preprocessing are configuration, not hard-coded business logic.
-- RRF uses the standard `1 / (k + rank)` contribution with `k=60`; individual ranks and scores are preserved for explainability.
+- Weighted RRF uses `weight / (k + rank)` with `k=60`; individual ranks and scores are preserved for explainability.
 - A zero or negative provider score is not positive match evidence and contributes no RRF rank. Candidates with no positive evidence remain visible with zero score and a weak-match label.
-- Phase 0A supports eBay Sandbox and production application authorization, with Sandbox as the default. User login is deferred.
+- Phase 0A supports eBay Sandbox and production application authorization. The earlier Sandbox-default plan was superseded when production credentials became the active development keyset: the API currently defaults to production, and Sandbox is selected explicitly with `EBAY_ENVIRONMENT=sandbox`. User login is deferred.
 - Phase 0A caches application tokens in memory and uses safe typed errors for authentication failures.
 - Size is required when a search is submitted.
 - Postal code is required when a search is submitted so shipping and tax estimates can be requested.
 - Negotiation uses one user-entered target total, including known item price, shipping, and tax estimates. There is no separate maximum-price input.
-- The target is the hard financial limit for the local simulation. Buyer offers must stay strictly below the target and the current seller price.
-- The local seller-model counter is accepted automatically only when its verifiable all-in total is strictly below the target; a counter equal to the target is not accepted.
-- Unknown shipping or tax remains unknown. If the agent cannot verify an action's all-in total against the target, it pauses rather than treating the missing amount as zero.
+- When shipping and tax are available, each buyer offer's all-in total must remain strictly below the target, and its item price must remain below the current seller price. A seller counter is accepted only when its all-in total is strictly below the target.
+- The local seller-model counter is accepted automatically only when its all-in total is strictly below target, or, when costs are unknown, its item price is strictly below target. A counter equal to the comparison target is not accepted.
+- Unknown shipping or tax remains unknown and is never represented as zero. The local simulation uses item price as a fallback comparison so it can proceed, while the UI keeps the all-in total unavailable; this fallback does not guarantee the eventual all-in price is below target.
 - Initial listing types: Buy It Now and Make Offer.
 - One active negotiation per search.
 - Maximum of five buyer offers.
@@ -31,6 +31,45 @@
 - The API should accept any eBay category; initial automated tests will focus on jackets.
 - Saved, sanitized API fixtures are allowed for repeatable tests.
 - Kōbō Labs' garment-measurements dataset is the initial size-reference source. Its MIT license and provenance were reviewed; the initial implementation uses its women's and men's tops conversion baseline and preserves original seller sizes.
+- `EBAY_DEMO_MODE=true` selects a frozen 40-listing saved eBay Browse snapshot and requires no eBay credentials or eBay API calls. The browser may load saved listing photos from eBay's public image CDN. The API discloses the captured query and ZIP; submitted search fields do not change the fixture results.
+- `EBAY_DEMO_MODE=false` selects the existing live Browse service and requires eBay application credentials. Demo mode switches the listing and availability source; Market Intelligence analyzes whichever listings that source returns. Negotiation uses the same deterministic policy/strategy and seeded probabilistic mock seller in either mode.
+
+## Current implementation notes (2026-12-17)
+
+These notes describe the active code path and distinguish it from the product
+decisions above:
+
+- The original equal-weight RRF decision has been superseded by the weighted
+  Matching v2 implementation described above.
+- Demo mode is selected only when `EBAY_DEMO_MODE` is set to a true value. The
+  supplied `.env.example` sets it to `true`; when unset or false, the API uses
+  live Browse search and defaults to the production environment. Live mode
+  needs `EBAY_APP_ID` and `EBAY_CERT_ID`.
+- The React dashboard always sends an image (the uploaded file or bundled
+  reference image), along with description, size, and ZIP. The API also accepts
+  text-only requests and structured brand, color, condition, gender, keyword,
+  category, and size-system fields that the dashboard does not currently
+  expose. The results view hides listings below a 50/100 match score.
+- Condition assessment is currently a deterministic keyword check over listing
+  condition and text fields. The active service does not call an LLM or inspect
+  listing images for damage.
+- Live Market Intelligence performs seed-based retrieval expansion when it
+  has a Search service and the comparable sample is below 32. Demo mode analyzes
+  the saved snapshot and does not retrieve more listings; its records are not
+  refreshed to confirm current availability. Controlled filter relaxation and
+  scheduled no-match searches are not implemented.
+- Interactive search sessions and negotiation runs are held in process memory.
+  The API currently permits one active negotiation across the running process,
+  which is stricter than the confirmed one-active-negotiation-per-search
+  product rule. The API rejects a second start with HTTP 409, but there is no
+  dedicated regression test for that conflict yet.
+- The negotiation UI explains an `awaiting_user` pause and directs the user to
+  stop and restart after reviewing the listing. There is no API/UI action to
+  resume with reason-specific approval choices yet.
+- If either shipping or tax is unknown, the active negotiation policy compares
+  item price with the target and leaves the all-in total unavailable. An
+  under-target item price therefore does not establish that the eventual
+  all-in total is below target.
 
 ## Authentication strategy
 

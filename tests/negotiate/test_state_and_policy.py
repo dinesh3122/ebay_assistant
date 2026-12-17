@@ -254,16 +254,59 @@ def test_unavailable_or_unknown_listing_stops_the_negotiation():
     assert unknown.action is DecisionAction.STOP
 
 
-def test_unknown_costs_prevent_acceptance_when_all_in_total_cannot_be_verified():
-    state = make_context(
-        tax=None,
-        events=(seller_counter("100.00"),),
-    )
+@pytest.mark.parametrize(
+    ("shipping", "tax"),
+    [(None, "5.00"), ("10.00", None), (None, None)],
+)
+def test_unknown_costs_allow_simulated_offers_bounded_by_item_price_target(shipping, tax):
+    state = make_context(shipping=shipping, tax=tax)
 
     decision = DeterministicNegotiationPolicy().evaluate(state)
 
-    assert decision.action is DecisionAction.ASK_USER
-    assert decision.highest_permitted_item_offer is None
+    assert decision.action is DecisionAction.CONTINUE
+    assert decision.highest_permitted_item_offer == money("149.99")
+    assert state.target_item_price_limit == money("149.99")
+
+
+def test_unknown_costs_accept_seller_counter_below_item_price_target():
+    state = make_context(tax=None, events=(seller_counter("149.99"),))
+
+    decision = DeterministicNegotiationPolicy().evaluate(state)
+
+    assert decision.action is DecisionAction.ACCEPT
+    assert decision.reason_code == "seller_counter_under_item_price_target"
+
+
+def test_unknown_costs_do_not_accept_seller_counter_equal_to_item_price_target():
+    state = make_context(tax=None, events=(seller_counter("150.00"),))
+
+    decision = DeterministicNegotiationPolicy().evaluate(state)
+
+    assert decision.action is DecisionAction.CONTINUE
+    assert decision.highest_permitted_item_offer == money("149.99")
+
+
+@pytest.mark.parametrize(
+    ("item_price", "action", "reason_code"),
+    [
+        ("149.99", DecisionAction.ACCEPT, "seller_accepted_below_item_price_target"),
+        ("150.00", DecisionAction.STOP, "seller_accepted_outside_item_price_target"),
+    ],
+)
+def test_unknown_costs_compare_seller_acceptance_to_item_price_target(item_price, action, reason_code):
+    accepted = OfferEvent(
+        actor=OfferActor.SELLER,
+        kind=OfferKind.ACCEPTED,
+        item_price=money(item_price),
+        total_price=None,
+        message="Seller accepted.",
+    )
+    state = make_context(tax=None, events=(accepted,))
+
+    decision = DeterministicNegotiationPolicy().evaluate(state)
+
+    assert decision.action is action
+    assert decision.reason_code == reason_code
 
 
 def test_five_buyer_offers_stop_without_an_extra_offer():

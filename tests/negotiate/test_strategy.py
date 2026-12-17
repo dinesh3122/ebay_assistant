@@ -45,13 +45,21 @@ def event(actor: OfferActor, kind: OfferKind, price: str) -> OfferEvent:
     return OfferEvent(actor, kind, item_price, money(str(Decimal(price) + Decimal("15.00"))), "offer")
 
 
-def state_with(*events: OfferEvent, market=MARKET, target="150.00", ask="200.00", warnings=()):
+def state_with(
+    *events: OfferEvent,
+    market=MARKET,
+    target="150.00",
+    ask="200.00",
+    shipping="10.00",
+    tax="5.00",
+    warnings=(),
+):
     listing = ListingFacts(
         item_id="listing-1",
         title="Jacket",
         asking_price=money(ask),
-        shipping=CostEstimate(money("10.00"), CostEstimateStatus.KNOWN),
-        tax=CostEstimate(money("5.00"), CostEstimateStatus.ESTIMATED),
+        shipping=(CostEstimate(money(shipping), CostEstimateStatus.KNOWN) if shipping is not None else CostEstimate(None, CostEstimateStatus.UNKNOWN)),
+        tax=(CostEstimate(money(tax), CostEstimateStatus.ESTIMATED) if tax is not None else CostEstimate(None, CostEstimateStatus.UNKNOWN)),
         availability=ListingAvailability.AVAILABLE,
     )
     return NegotiationContext(
@@ -163,3 +171,13 @@ def test_missing_market_data_uses_bounded_deterministic_fallback():
     offer = MarketAwareOfferStrategy().choose(state, decision)
 
     assert offer == money("67.50")
+
+
+def test_unknown_shipping_uses_bounded_item_price_fallback_for_market_opening():
+    state = state_with(shipping=None)
+    decision = DeterministicNegotiationPolicy().evaluate(state)
+
+    offer = MarketAwareOfferStrategy().choose(state, decision)
+
+    assert decision.highest_permitted_item_offer == money("149.99")
+    assert offer == money("75.00")

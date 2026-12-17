@@ -1,526 +1,266 @@
 # Data Contracts
 
-This document defines the stable internal contracts between the React frontend,
-FastAPI backend, direct eBay API adapters, market intelligence, condition
-review, and later agent tools.
+This document records the current HTTP and in-process contracts as of 2026-12-17. Examples in the Runtime sections match api.py and the Python dataclasses. Proposed contracts that are not emitted by the current API are called out at the end.
 
-The eBay-specific contracts are based on the official [Browse API guide](https://developer.ebay.com/develop/api/buy/browse_api) and [Browse API OpenAPI specification](https://developer.ebay.com/develop/api/spec/browse_api.json).
+The live eBay adapter uses the direct [Browse API](https://developer.ebay.com/develop/api/buy/browse_api) and its [OpenAPI specification](https://developer.ebay.com/develop/api/spec/browse_api.json). Raw eBay responses are consumed internally and are not returned to the frontend.
 
-## Principles
+## Implemented HTTP endpoints
 
-- Preserve raw eBay responses for debugging and fixture generation.
-- Normalize external responses before business logic or UI use.
-- Do not expose eBay response objects directly to the frontend or agent.
-- Use decimal strings for money at API boundaries.
-- Preserve source, marketplace, retrieval time, and freshness metadata.
-- Represent missing data explicitly; never invent shipping, tax, or condition data.
-- Validate all external and LLM-produced data at the boundary.
-
-## Phase 1 API scope
-
-Initial marketplace: `EBAY_US`. Initial operations are read-only.
-
-| Purpose | Method | Endpoint |
+| Method | Path | Purpose |
 |---|---|---|
-| Text/category search | `GET` | `/buy/browse/v1/item_summary/search` |
-| Image search | `POST` | `/buy/browse/v1/item_summary/search_by_image` |
-| Listing details | `GET` | `/buy/browse/v1/item/{item_id}` |
-
-Browse API calls use an application access token obtained through the client-credentials flow. Send `X-EBAY-C-MARKETPLACE-ID: EBAY_US`. Support `X-EBAY-C-ENDUSERCTX` and contextual location for improved shipping estimates.
+| GET | /health | Process health |
+| POST | /api/search | Search and market report |
+| POST | /api/negotiations | Start a local seller-model simulation |
+| GET | /api/negotiations/{negotiation_id} | Read the current in-memory run |
+| POST | /api/negotiations/{negotiation_id}/stop | Request or stop a local simulation |
 
 ## Search request
 
-```json
+POST /api/search accepts this JSON shape. Extra fields are rejected.
+
+~~~json
 {
   "text_description": "black leather cropped jacket with silver hardware",
-  "image": {"content_type": "image/jpeg", "base64": "..."},
-  "size": {"value": "M", "system": "US", "category": "adult_womens"},
-  "garment_type": "jacket",
+  "image_base64": null,
+  "size": "M",
+  "postal_code": "02139",
+  "category_id": "11450",
   "brand": null,
   "color": "black",
   "condition": null,
-  "new_or_used": null,
   "gender": null,
-  "include_keywords": [],
-  "exclude_keywords": [],
-  "delivery_country": "US",
-  "delivery_postal_code": "02139",
-  "budget": null,
-  "page": 0,
-  "page_size": 50
+  "size_system": "US",
+  "keywords": [],
+  "limit": 40
 }
-```
+~~~
 
-Rules:
+- At least one of text_description or image_base64 is required. Supplied image_base64 must be valid base64.
+- size is required. size_system accepts US, EU, UK, or AU and defaults to US.
+- postal_code is a required US ZIP code in 5-digit or ZIP+4 form.
+- category_id defaults to 11450. limit defaults to 40 and must be between 1 and 200.
+- brand, color, condition, gender, and keywords are optional. There is no budget or new_or_used field in this API request.
+- In live Search, the text query is built from the description, size, brand, color, gender, and keywords, then limited to 100 characters. Condition is passed to Matching as context but is not part of build_query.
+- When an image is supplied, it selects image search as the live candidate source. If text and image are both supplied, the text still informs Matching, but Search does not also issue a base text-search request.
 
-- `text_description` or `image` is required.
-- `size` is required for the jacket search flow.
-- `budget` is optional during search and required when negotiation starts.
-- `delivery_country` is `US` for the initial product.
-- `delivery_postal_code` is required for the initial product so shipping and tax estimates can be requested.
-- The adapter controls pagination, marketplace, and safety-related filters.
+## Search response
 
-## Interpreted search query
+The route returns a generated search_id, the effective query, the data mode, the initial Search candidate count, warnings, listing cards, and a Market Intelligence report.
 
-```json
+~~~json
 {
-  "query_text": "black leather cropped jacket silver hardware",
-  "category_id": "11450",
-  "aspect_filters": {
-    "Brand": [],
-    "Color": ["Black"],
-    "Size": ["M"]
-  },
-  "filters": {
-    "buying_options": ["FIXED_PRICE", "BEST_OFFER"],
-    "conditions": []
-  },
-  "excluded_terms": [],
-  "source": ["text", "image"],
-  "warnings": []
-}
-```
-
-The eBay `q` parameter is limited to 100 characters. Keep the full internal query for auditability, but enforce the API limit before sending the request.
-
-## Auth session
-
-Auth state is owned by the Auth service and is never returned to React or the agent:
-
-```json
-{
-  "connection_id": "connection-id",
-  "ebay_user_id": "optional-user-id",
-  "environment": "production",
-  "marketplace": "EBAY_US",
-  "granted_scopes": ["scope-name"],
-  "application_token_expires_at": "2026-12-12T00:00:00Z",
-  "user_token_expires_at": "2026-12-12T00:00:00Z",
-  "status": "CONNECTED",
-  "last_error": null
-}
-```
-
-Refresh tokens are encrypted at rest and represented only by an internal reference in application logs and service responses.
-
-## Raw eBay search response
-
-```json
-{
-  "href": "https://api.ebay.com/buy/browse/v1/item_summary/search?...",
-  "total": 1234,
-  "limit": 50,
-  "offset": 0,
-  "next": "https://api.ebay.com/...&offset=50",
-  "prev": null,
-  "item_summaries": [],
-  "refinements": {},
-  "warnings": []
-}
-```
-
-Treat `next` and `prev` as opaque links. The frontend must not construct eBay pagination URLs.
-
-## Raw listing summary
-
-Preserve these fields when returned:
-
-```json
-{
-  "item_id": "v1|123456789|0",
-  "legacy_item_id": "123456789",
-  "title": "Jacket title",
-  "image": {"image_url": "https://..."},
-  "additional_images": [{"image_url": "https://..."}],
-  "item_web_url": "https://www.ebay.com/itm/...",
-  "price": {"value": "89.99", "currency": "USD"},
-  "buying_options": ["FIXED_PRICE", "BEST_OFFER"],
-  "condition": "USED",
-  "condition_id": "3000",
-  "category_id": "optional",
-  "category_path": "...",
-  "localized_aspects": [{"name": "Brand", "value": "..."}],
-  "item_location": {},
-  "seller": {},
-  "shipping_options": [],
-  "item_origin_date": "2026-12-12T00:00:00.000Z"
-}
-```
-
-Search summaries may not contain full descriptions or complete shipping details. Retrieve the detailed item when those fields are required.
-
-## Normalized listing
-
-```json
-{
-  "listing_id": "v1|123456789|0",
-  "legacy_listing_id": "123456789",
-  "title": "Jacket title",
-  "description": null,
-  "short_description": null,
-  "listing_url": "https://www.ebay.com/itm/...",
-  "marketplace": "EBAY_US",
-  "images": ["https://..."],
-  "garment_type": "jacket",
-  "brand": null,
-  "color": null,
-  "condition": "USED",
-  "condition_description": null,
-  "size": {
-    "original_value": "M",
-    "original_system": "US",
-    "normalized_value": "M",
-    "normalized_system": "US",
-    "category": "adult_womens",
-    "equivalents": [],
-    "confidence": null
-  },
-  "buying_options": ["FIXED_PRICE", "BEST_OFFER"],
-  "price": {
-    "item": {"amount": "89.99", "currency": "USD", "source": "ebay"},
-    "shipping": {"amount": null, "currency": "USD", "source": "ebay"},
-    "tax": {"amount": null, "currency": "USD", "source": "ebay"},
-    "total": null,
-    "display_label": "$89.99 + shipping/tax",
-    "as_of": "2026-12-12T00:00:00Z"
-  },
-  "availability": "AVAILABLE",
-  "listing_metadata": {
-    "category_id": "57988",
-    "category_path": "Clothing, Shoes & Accessories|Coats, Jackets & Vests",
-    "category_id_path": "11450|57988",
-    "categories": [{"category_id": "57988", "category_name": "Coats, Jackets & Vests"}],
-    "item_location": {"city": "Boston", "state_or_province": "MA", "country": "US"},
-    "seller": {"username": "seller-name", "feedback_score": 123, "feedback_percentage": "99.8"},
-    "condition_description": "Pre-owned in good condition.",
-    "item_creation_date": "2026-01-01T00:00:00.000Z",
-    "item_end_date": "2026-12-31T00:00:00.000Z",
-    "listing_marketplace_id": "EBAY_US",
-    "product": {"epid": "product-id", "brand": "Example Brand", "gtins": []},
-    "shipping_options": [],
-    "estimated_availabilities": [],
-    "return_terms": {"returns_accepted": true, "return_period": {"value": 30, "unit": "DAY"}},
-    "condition_descriptors": []
-  },
-  "shipping": {},
-  "seller": {},
-  "source": {
-    "api": "browse",
-    "retrieved_at": "2026-12-12T00:00:00Z",
-    "fixture_id": null
-  }
-}
-```
-
-Search must preserve the user's original natural-language description separately
-from the bounded eBay `q` query. Candidate listings should be hydrated through
-`GET /buy/browse/v1/item/{item_id}` and passed to Matching so it can use the
-full listing description, short description, title, and localized aspects. The
-normalized listing should retain the full description after sanitization rather
-than reducing it to a title. Search calls Matching after hydration and returns
-the listings in match order. Each result also exposes the corresponding
-`MatchResult` with a 0–100 `match_score`, label, and ranking evidence.
-
-Search also preserves an allowlisted `listing_metadata` object from Browse
-item details: category path/IDs, product identifiers and brand, item location
-(city/state/country), public seller username and feedback fields, condition
-description/descriptors, creation/end dates, marketplace, shipping options and
-delivery estimates, estimated availability, return terms, marketing price, and
-item-group identifiers. Raw Browse payloads remain internal. Search marks an
-item `ENDED` when its `itemEndDate` is in the past. Seller feedback is captured
-as listing metadata only; seller-rating analysis remains deferred.
-
-Matching owns the following contract:
-
-```json
-{
-  "raw_score": 0.0489,
-  "match_score": 82.0,
-  "match_label": "STRONG_MATCH",
-  "match_evidence": {
-    "text_match_score": 82.0,
-    "image_match": true,
-    "matched_terms": ["cropped", "leather", "black"],
-    "description_references": ["silver hardware", "zipper closure"],
-    "ranking_version": "matching-v1"
-  }
-}
-```
-
-The current implementation adds component-level evidence for hybrid ranking:
-
-```json
-{
-  "match_score": 82.0,
-  "match_label": "STRONG_MATCH",
-  "evidence": {
-    "bm25_rank": 1,
-    "embedding_rank": 2,
-    "resnet_rank": 1,
-    "bm25_score": 3.14,
-    "embedding_score": 0.91,
-    "resnet_score": 0.87,
-    "rrf_score": 0.0489,
-    "matched_terms": ["black", "cropped", "leather", "m"],
-    "ranking_version": "matching-rrf-v1"
-  }
-}
-```
-
-RRF contributions are `1 / (60 + rank)` with one-based ranks. A provider may
-omit a candidate when it cannot score it; the candidate remains in the final
-result and receives contributions from the other providers. `match_score` is
-the normalized public score on a 0–100 scale; the raw RRF score remains in
-`raw_score` and is duplicated in `evidence.rrf_score` for evidence consumers.
-BM25 receives the original description plus required size and supplied brand,
-color, condition, gender, and keyword context. Cohere receives the original
-description as `search_query` and full hydrated listing text as
-`search_document`. `matched_terms` records query tokens shared with the
-hydrated listing. Zero or negative provider scores provide no RRF evidence;
-results with no positive signals remain visible with a zero score and
-`WEAK_MATCH` label.
-
-Market Intelligence consumes hydrated active listings and Matching results:
-
-```json
-{
-  "source": "ACTIVE_LISTINGS",
-  "sample_size": 32,
-  "minimum_sample_size": 32,
-  "sample_sufficient": true,
-  "comparable_listing_ids": ["listing-id"],
-  "market_summary": {
-    "average_price": 84.12,
-    "median_price": 79.99,
-    "standard_deviation": 22.4
-  },
-  "assessments": [
+  "search_id": "opaque-process-local-id",
+  "query": "black leather cropped jacket with silver hardware M black",
+  "data_mode": "live",
+  "searched_by": ["text"],
+  "total_candidates": 1,
+  "warnings": ["INSUFFICIENT_COMPARABLES", "NO_PRICED_LISTINGS"],
+  "listings": [
     {
-      "item_id": "listing-id",
-      "market_price": 61.99,
-      "raw_match_score": 0.048,
-      "z_score": -1.0,
-      "price_score": 75,
-      "condition": {
-        "status": "NO_FLAG",
-        "score": 100,
-        "warnings": [],
-        "evidence": []
+      "id": "v1|123456789|0",
+      "title": "Jacket title",
+      "url": "https://www.ebay.com/itm/123456789",
+      "image_urls": ["https://i.ebayimg.com/example.jpg"],
+      "price": "89.99",
+      "shipping": null,
+      "tax": null,
+      "display_price_label": "$89.99 + shipping/tax",
+      "market_price": null,
+      "currency": "USD",
+      "condition": "USED",
+      "buying_options": ["FIXED_PRICE", "BEST_OFFER"],
+      "aspects": {"Size": "M"},
+      "availability": "AVAILABLE",
+      "size_normalization": null,
+      "listing_metadata": {},
+      "description": "Listing description",
+      "short_description": null,
+      "match": {
+        "score": 100.0,
+        "label": "STRONG_MATCH",
+        "raw_score": 0.0041,
+        "evidence": {
+          "bm25_rank": 1,
+          "embedding_rank": null,
+          "resnet_rank": null,
+          "bm25_score": 1.4,
+          "embedding_score": null,
+          "resnet_score": null,
+          "rrf_score": 0.0041,
+          "matched_terms": ["black", "jacket", "leather", "m"],
+          "ranking_version": "matching-rrf-v2"
+        }
       },
-      "recommendation_score": 75,
-      "budget_status": "NOT_PROVIDED",
-      "recommendation": "reasonable_deal"
+      "market": null
     }
   ],
-  "expansion_needed": false,
-  "expansion_performed": false,
-  "seed_listing_ids": [],
-  "warnings": []
+  "market": {
+    "source": "ACTIVE_LISTINGS",
+    "market_summary": null,
+    "comparable_listing_ids": ["v1|123456789|0"],
+    "sample_size": 0,
+    "minimum_sample_size": 32,
+    "sample_sufficient": false,
+    "assessments": [],
+    "expansion_needed": true,
+    "expansion_performed": true,
+    "seed_listing_ids": ["v1|123456789|0"],
+    "warnings": ["INSUFFICIENT_COMPARABLES", "NO_PRICED_LISTINGS"]
+  }
 }
-```
+~~~
 
-`market_price` is item price plus shipping and excludes tax. Comparable
-selection uses raw RRF scores with `raw_score >= 0.50 * top_raw_score`; the
-human-facing 0–100 match score is not used. If fewer than 32 priced
-comparables are available, `expansion_needed` is true and
-`seed_listing_ids` identifies high-raw-score listings for seed-first search
-expansion before filter relaxation. The current core product performs the
-seed-first expansion through Search; filter relaxation remains deferred.
+The example values are illustrative; the live response uses the normalized Browse results. Each listing's market field is a per-listing assessment or null. The top-level market object is the serialized MarketIntelligenceReport. SearchListing raw_summary and raw_detail fields are internal and omitted.
 
-### Price rules
+A per-listing match object contains score (0-100), label, raw_score, and evidence. Evidence contains component ranks and scores, rrf_score, matched_terms, and ranking_version. The ranking version is currently matching-rrf-v2. Candidates without positive provider evidence remain visible with a zero score and WEAK_MATCH.
 
-- Money values retain their currency and use decimal strings.
-- Shipping and tax may be null.
-- Populate `total` only when all required components are trustworthy.
-- If shipping or tax is unavailable, use `$X + shipping/tax` for `display_label`.
-- Initial currency is USD.
+### Demo snapshot response semantics
 
-The Browse adapter must leave unavailable shipping and tax as null; do not
-interpret missing shipping as free. Search-result price labels use the
-available item price plus `+ shipping/tax` if either amount is unknown. Browse
-item search supplies location-aware shipping estimates when available; tax
-remains null unless an explicit estimate is returned.
+Set EBAY_DEMO_MODE to a truthy value to select the credential-free snapshot path. It always replays the same 40 saved listings and match evidence, regardless of the validated request's description, image, size, ZIP, or refinements. The current snapshot metadata is:
 
-When a search returns no listings, Search persists the original description,
-image, size, postal code, category, and remaining request filters in SQLite.
-This preserves the query context for a future retry worker; scheduling and
-retry execution remain deferred.
-
-For Market Intelligence, the comparable-market price is `item price + shipping`.
-Tax is excluded from the distribution because it is buyer-location-dependent.
-The Matching `raw_score` is used to select comparables with a relative threshold
-of `raw_score >= 0.50 * top_raw_score` for the current result set. The public
-0–100 `match_score` is display-only for Market Intelligence and must not be
-used as a deal-score multiplier.
-
-## Size normalization
-
-Preserve the seller's original size and store normalized equivalents separately:
-
-```json
+~~~json
 {
-  "original_value": "42",
-  "original_system": "EU",
-  "normalized_value": "L",
-  "normalized_system": "US",
-  "category": "adult_mens",
-  "equivalents": [
-    {"system": "UK", "value": "42"},
-    {"system": "US", "value": "L"}
-  ],
-  "confidence": 0.85,
-  "source": "size-normalization-table"
+  "data_mode": "demo",
+  "query": "orange Nike polo shirt M",
+  "searched_by": ["image"],
+  "total_candidates": 40,
+  "demo_snapshot": {
+    "id": "ebay-image-search-orange-nike-polo-2026-12-12",
+    "retrieved_at": "2026-12-13T03:11:07+00:00",
+    "fixed_query": "orange Nike polo shirt M",
+    "postal_code_context": "02139"
+  }
 }
-```
+~~~
 
-Size conversion must be category- and gender-aware. A conversion must never
-overwrite the original listing value. The first reference mapping is the
-MIT-licensed Kōbō Labs garment-measurements baseline for women's and men's tops.
-Numeric cross-system sizes normalize only when the source system and
-gender/category are known and the mapping is unambiguous. Ambiguous or missing
-context remains unresolved with its original value preserved. See
-`THIRD_PARTY_NOTICES.md` for attribution and license.
+Demo mode uses the saved query and ZIP as the session context for negotiation availability checks. It makes no eBay API or runtime matching-provider calls. Listing photos may still be fetched by the browser from public eBay image URLs. When EBAY_DEMO_MODE is false or unset, api.py selects the live path; the current API code defaults EBAY_ENVIRONMENT to production unless sandbox is explicitly selected.
 
-## Active market records
+## Internal Search and matching types
 
-Market data comes from Browse active listings. The provider must return `source: ACTIVE_LISTINGS`.
+Search uses the internal SearchRequest, SearchListing, and SearchResult dataclasses. SearchListing contains string prices, listing identity and display fields, internal raw Browse summary/detail values, and allowlisted metadata. The HTTP response does not expose raw Browse data.
 
-```json
+Live Matching consumes hydrated SearchListing values plus MatchContext. BM25 scores original description text with required size and supplied brand, color, condition, gender, and keywords. Cohere receives the description as the query and hydrated listing text as the document when configured. ResNet-10 can compare the query image with listing images. Zero or negative provider scores contribute no rank.
+
+The current weighted RRF values are BM25 0.25, embedding 0.25, and ResNet 0.50, with k=60. RRF contributions are provider weight / (60 + one-based rank). The raw_score is the resulting weighted RRF score. match.score is normalized against the highest fused score in the result set. Missing provider signals are allowed.
+
+The current weights match DECISIONS.md. That file notes that an earlier equal-weight RRF decision was superseded; the weighted configuration above is what the code applies.
+
+## Market Intelligence contract
+
+Market Intelligence consumes SearchListing and MatchResult values directly; there is no separate persisted ActiveMarketRecord type. It considers listings active unless normalized availability is UNAVAILABLE, OUT_OF_STOCK, TEMPORARILY_OUT_OF_STOCK, SOLD_OUT, ENDED, or DELETED.
+
+Comparable selection uses raw MatchResult scores and keeps active listings at or above 50% of the highest raw score. The sample size counts comparable listings with both item price and shipping known. Market price is item price plus shipping; tax is excluded. The minimum sample size defaults to 32.
+
+When fewer than 32 priced comparables are available, Market Intelligence returns expansion_needed and high-scoring seed_listing_ids. If a search_service and search_request are supplied and the Search implementation supports seed expansion, it performs one expansion using up to ten high-ranked seeds and then recalculates the report. The demo service does not support expansion.
+
+The serialized report has these fields:
+
+- source, market_summary, comparable_listing_ids
+- sample_size, minimum_sample_size, sample_sufficient
+- assessments, expansion_needed, expansion_performed, seed_listing_ids, warnings
+
+market_summary is null when there are no priced comparables. Otherwise it has sample_size, average_price, median_price, minimum_price, maximum_price, standard_deviation, first_quartile, and third_quartile. Each assessment has item_id, market_price, raw_match_score, z_score, price_score, condition, recommendation_score, budget_status, and recommendation. The current search API does not accept a budget, so budget_status is NOT_PROVIDED.
+
+Condition findings are deterministic text heuristics over the listing condition, title, short description, and description. Damage-related words can produce POTENTIAL_DAMAGE with score 25. Uncertain wording or an unknown condition can produce CONDITION_UNCERTAIN with score 60. Otherwise the result is NO_FLAG with score 100. The service does not inspect images or call an LLM for condition review. With a positive market standard deviation, recommendation_score combines the z-score-derived price score with the condition score. With zero standard deviation, condition score alone is used.
+
+The report may include seed-expanded listings that do not appear in the top-level listings array: api.py serializes listing cards from the original SearchResult, while Market Intelligence can build its report from the expanded working set. Those expanded listings are also absent from the stored search session and cannot be selected for negotiation with that search_id. This is the current API behavior.
+
+## Price representation
+
+- SearchListing item, shipping, and tax values are decimal-like strings or null.
+- The HTTP listing fields price, shipping, and tax preserve those strings or null.
+- display_price_label includes a total only when item price, shipping, and tax are all known. If an item price is known but either shipping or tax is unknown, it shows the item price followed by + shipping/tax. If item price is unavailable, it shows Price unavailable.
+- market_price is a number for item price plus shipping only when both are known; it is null otherwise. Tax is never part of market_price.
+- Negotiation target and offer prices are serialized as JSON numbers, not decimal strings. Internal negotiation Money values use Decimal and USD unless the listing currency says otherwise.
+
+Not every API money value is represented as a decimal string.
+
+## Auth and persistence
+
+There is no frontend Auth session contract. The live Browse client obtains an eBay application token with client credentials and caches it in memory. User tokens and eBay account state are not implemented or returned to React.
+
+A search_id references process-local state in api.py. The SearchResult, market report, and ZIP used by a search are held in a Python dictionary. Negotiation runs and their traces are held in Python dictionaries and disappear when the process restarts.
+
+In live mode, Search's NoMatchQueryStore may persist searches that returned no listings to SQLite. It stores text_description, image_base64, size, postal_code, category_id, and a JSON object of the remaining request filters. SEARCH_DB_PATH selects the database path and defaults to search.sqlite3. No scheduled retry worker is implemented. Demo mode uses its checked-in JSON snapshot and does not write no-match records.
+
+## Negotiation API
+
+### Start request
+
+POST /api/negotiations requires this target-only payload. Extra fields are rejected.
+
+~~~json
 {
-  "record_id": "source-specific-id",
-  "source": "approved-market-source",
-  "status": "ACTIVE",
-  "listing_id": "optional",
-  "observed_at": "2026-12-12T00:00:00Z",
-  "title": "Jacket title",
-  "normalized_attributes": {
-    "garment_type": "jacket",
-    "brand": null,
-    "size": null,
-    "condition": "USED"
-  },
-  "price": {"amount": "89.99", "currency": "USD"},
-  "shipping": {"amount": null, "currency": "USD"},
-  "total": null,
-  "images": [],
-  "description": null
-}
-```
-
-`status` is `ACTIVE` for Browse records.
-
-## Condition finding
-
-```json
-{
+  "search_id": "opaque-process-local-id",
   "listing_id": "v1|123456789|0",
-  "status": "POTENTIAL_DAMAGE",
-  "damage_types": ["stain", "tear", "missing_component"],
-  "evidence": [
-    {"source": "description", "quote_or_reference": "small tear near left cuff"}
-  ],
-  "severity": "MINOR",
-  "requires_user_review": true,
-  "model": "condition-judge-model",
-  "created_at": "2026-12-12T00:00:00Z"
+  "target_total": 100.0,
+  "confirmed": true
 }
-```
+~~~
 
-Allowed statuses:
+target_total must be greater than zero and no more than 1,000,000. confirmed must be true or the route rejects the request. The listing must belong to the in-memory search session and include BEST_OFFER in its buying_options.
 
-- `NO_EXPLICIT_DAMAGE_FOUND`
-- `POTENTIAL_DAMAGE`
-- `DAMAGE_CONFIRMED_FROM_DESCRIPTION`
-- `NOT_EVALUATED`
+The confirmation authorizes only simulated buyer offers and simulated acceptance of a seller counter below the applicable comparison target. The route constructs MockOfferApi and MockSellerModel; it does not call eBay offer, acceptance, purchase, or payment APIs. The FastAPI process allows one active negotiation globally, not one per search. The conflict returns HTTP 409; the current API test suite has no dedicated regression test for this concurrency guard.
 
-## Market recommendation
+### Negotiation status response
 
-```json
+GET /api/negotiations/{negotiation_id} and POST /api/negotiations/{negotiation_id}/stop return the serialized run state. Key fields include:
+
+~~~json
 {
-  "comparison_set_id": "comparison-set-id",
+  "negotiation_id": "opaque-process-local-id",
+  "search_id": "opaque-process-local-id",
   "listing_id": "v1|123456789|0",
-  "sample_size": 25,
-  "active_count": 25,
-  "price_statistics": {
-    "mean": {"amount": "120.00", "currency": "USD"},
-    "median": {"amount": "115.00", "currency": "USD"},
-    "standard_deviation": {"amount": "25.00", "currency": "USD"}
-  },
-  "listing_price": {"amount": "89.99", "currency": "USD"},
-  "price_z_score": -1.0,
-  "condition_penalty": 0,
-  "recommendation_score": 82,
-  "confidence": 0.72,
-  "insufficient_sample": false,
-  "explanation": "Price is below the comparable active-jacket market and no explicit damage was found."
+  "status": "running",
+  "state": "continue",
+  "message": "Starting the seller-model negotiation.",
+  "error": null,
+  "target_total": 100.0,
+  "currency": "USD",
+  "shipping_estimate_missing": false,
+  "tax_estimate_missing": false,
+  "offers_sent": 0,
+  "max_offers": 5,
+  "offers_remaining": 5,
+  "decision_action": "continue",
+  "decision_reason_code": "permitted_offer_available",
+  "decision_rationale": "A buyer offer remains below the target and the current seller price.",
+  "decision_evidence": [],
+  "latest_buyer_offer": null,
+  "market_evidence": null,
+  "offer_history": [],
+  "trace": []
 }
-```
+~~~
 
-At least 32 comparable items should be used where possible. If fewer are found, Search should broaden retrieval using similar items. If no items are found, the user may create an autonomous-search job. Insufficient data must be represented explicitly rather than producing a misleading z-score. If standard deviation is zero, condition findings determine the recommendation score.
+At initial start, `decision_evidence` contains the target and current seller item price, and `trace` contains the local-simulation authorization event; those values are abbreviated as empty arrays in this shape-only example. The response also includes a `market_evidence` object when a market distribution is available. `status` is running, completed, awaiting_user, stopped, or error. `state` repeats the latest decision action (continue, ask_user, accept, or stop); it is not a separate negotiation-state enum. Each `offer_history` item contains offer_id, actor, price, estimated_total, currency, message, created_at, and status. `estimated_total` is null if shipping or tax is unknown. Each trace entry contains actor, event_type, message, created_at, and evidence.
 
-## Negotiation and approval
+Internal negotiation state uses Money, CostEstimate, ListingFacts, NegotiationContext, OfferEvent, and NegotiationAuditEvent. The five-offer limit and target/currency checks are enforced by deterministic code. Live availability is fetched again before every offer; demo availability is checked against the snapshot.
 
-```json
-{
-  "negotiation_id": "negotiation-id",
-  "listing_id": "v1|123456789|0",
-  "budget": {"amount": "100.00", "currency": "USD"},
-  "buyer_offer_count": 0,
-  "max_buyer_offers": 5,
-  "state": "AWAITING_FIRST_OFFER",
-  "approval": {
-    "required": true,
-    "status": "NOT_REQUESTED",
-    "action": "SEND_OFFER"
-  },
-  "events": []
-}
-```
+If both shipping and tax are known, the buyer offer and seller counter are compared using item price plus those costs. If either cost is unknown, the local simulation uses item price alone for target comparison and leaves estimated_total null. This fallback can continue the simulation but does not prove the eventual all-in price is below the target. Buyer offers must also remain below the current seller item price. Seller counters are automatically accepted only when the applicable comparison amount is strictly below target.
 
-Negotiation states include:
+Starting a negotiation runs the engine through FastAPI BackgroundTasks. The state and transcript remain in process memory; this is not a durable job or persisted audit log.
 
-- `AWAITING_BUDGET`
-- `AWAITING_FIRST_OFFER`
-- `OFFER_PENDING`
-- `COUNTEROFFER_RECEIVED`
-- `AWAITING_USER_APPROVAL`
-- `ACCEPTED`
-- `DECLINED`
-- `EXPIRED`
-- `LISTING_UNAVAILABLE`
-- `STOPPED`
+There is no endpoint to resume an `awaiting_user` run or record a reason-specific approval. The current React UI explains the pause and directs the user to stop/restart after reviewing the listing.
 
-## API error
+## Error behavior
 
-```json
-{
-  "error_id": "request-id",
-  "source": "ebay_browse",
-  "http_status": 400,
-  "code": "EBAY_ERROR_CODE",
-  "message": "Safe user-facing summary",
-  "retryable": false,
-  "field_errors": [],
-  "raw_reference": "fixture-or-log-reference",
-  "created_at": "2026-12-12T00:00:00Z"
-}
-```
+The API uses FastAPI validation responses and route-specific HTTPException details rather than one common error object. Search can return validation errors, a safe auth error detail with code/message, or a generic eBay failure detail. Negotiation routes return details for missing sessions/listings, unsupported offers, confirmation, and conflicts. There is no runtime error_id, raw_reference, or stable API error envelope.
 
-Never expose access tokens, client secrets, authorization headers, payment information, or private addresses in errors.
+## External Browse data
 
-## Fixture metadata
+The live Search adapter uses GET /buy/browse/v1/item_summary/search, POST /buy/browse/v1/item_summary/search_by_image, and GET /buy/browse/v1/item/{item_id}. It sends the eBay marketplace header for EBAY_US and uses application authorization. Browse search summaries are hydrated through item details before Matching. Browse summaries/details are normalized into SearchListing. Fields vary by eBay response; the adapter keeps raw data internal and exports only normalized listing fields and allowlisted listing_metadata.
 
-```json
-{
-  "fixture_id": "browse-search-jacket-001",
-  "api": "browse",
-  "operation": "item_summary_search",
-  "marketplace": "EBAY_US",
-  "request_fingerprint": "sha256:...",
-  "captured_at": "2026-12-12T00:00:00Z",
-  "sanitized": true,
-  "raw_response_file": "response.json"
-}
-```
+## Contracts that are not implemented
 
-Fixtures must not contain API credentials, payment information, private addresses, or unreviewed personal data.
+The following schemas from earlier design drafts are not current HTTP response contracts or persisted runtime objects:
+
+- Auth connection/session objects containing user identity, scopes, and refresh-token state
+- Separate MarketRecord and model-generated ConditionFinding records
+- A generic approval object or AWAITING_USER_APPROVAL negotiation state enum
+- An API action to record a reason-specific pause approval and resume the same run
+- Transaction requests that send live offers, accept eBay offers, or create purchases
+- A standardized API error object with error_id and raw_reference
+- Generic fixture metadata records
+
+Add or revise these contracts only when an implementation exposes them.

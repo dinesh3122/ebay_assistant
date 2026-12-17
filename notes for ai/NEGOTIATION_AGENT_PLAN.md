@@ -1,9 +1,23 @@
 # Negotiation Agent Requirements and Phased Plan
 
-Status: Active rebuild plan, updated 2026-12-16 from the user's latest pricing
-decision. Work starts from the clean package checkpoint; the agent code in the
-preserved stash is requirements reference only. This plan authorizes local
-mock-only implementation and does not authorize live eBay actions.
+Status: Active rebuild plan, reconciled 2026-12-17 against the current local
+implementation and the user's target-only pricing decision. The agent code in
+the preserved stash is requirements reference only. This plan covers local
+mock-only behavior and does not authorize live eBay actions.
+
+Implementation status (2026-12-17): Phases 0–3 are implemented. Phase 5
+currently provides target-only start, progress, decision trace/history, status,
+and stop, but reason-specific pause approval and resume controls are not
+implemented. Phase 4 remains deferred and Phase 6 remains unevaluated. Test
+counts below are the dated 2026-12-16 verification record, not a claim that the
+current worktree was re-tested during this documentation audit. Current runtime
+behavior is defined by code and tests, while `DECISIONS.md` records product
+behavior. When shipping or tax is unknown, the simulation compares item price
+with target while preserving the unknown all-in total. The active API also
+limits negotiations to one at a time across the process, while the confirmed
+product decision is one per search; that runtime discrepancy remains open for
+a separate implementation decision. The API guard exists, but there is no
+dedicated regression test for concurrent-start rejection yet.
 
 ## Goal
 
@@ -20,16 +34,19 @@ seller text and write messages, but it cannot grant itself permission.
 - Remove the maximum-price field. The user enters one all-in target total,
   including available shipping and tax estimates. This target is the sole
   financial limit for the simulated negotiation.
-- Accept a seller counter only when its verifiable all-in total is strictly
-  below the target. A counter equal to the target is not acceptable.
+- Accept a seller counter only when the applicable comparison amount is
+  strictly below the target. This is the all-in total when shipping and tax
+  are known, or item price when either is unknown. Equality is not acceptable.
 - Keep the automatic negotiation loop in the local demo. Confirmation at start
   authorizes simulation only; it does not authorize a live offer, acceptance,
   purchase, or charge.
 - Buyer offers must remain below both the target and the current seller price
   (listing ask before a counter, latest seller counter afterward). This prevents
   the seller from accepting a buyer offer above the user's target.
-- Keep unknown shipping and tax visibly unknown. If the total for an action
-  cannot be verified against the target, pause instead of inventing a total.
+- Keep unknown shipping and tax visibly unknown. If either is unavailable, use
+  item price as the local simulation's comparison fallback and disclose that
+  the all-in total cannot be verified; unknown costs alone do not pause the
+  simulation.
 - These decisions supersede older references below to a separate maximum,
   auto-purchase mode, or manual acceptance mode.
 
@@ -59,20 +76,21 @@ seller text and write messages, but it cannot grant itself permission.
 - No live purchase action is implemented. Any future live action that could
   create a purchase or charge requires its own design and explicit approval.
 - The interface defaults to the progress bar. Decision detail and chronological
-  offer history are available in expandable controls. User choices are scoped
-  to the pause reason that prompted them.
+  offer history are available in expandable controls. The current UI explains
+  an `awaiting_user` pause and offers stop/restart guidance; reason-specific
+  approval choices and resume controls remain planned work.
 - Preserve the requested ten-second delay between agent turns in the demo. Make
   the delay injectable so tests do not wait ten seconds in real time.
 
 ### Updated target semantics
 
-The user sets one all-in target. A seller counter below it is accepted by the
-mock agent automatically; equality does not qualify. The target guides offer
-strategy and is also the hard ceiling for buyer offers, so a seller cannot
-accept an offer above the user's limit. If shipping or tax is unavailable, keep
-the amount unknown and pause whenever the policy cannot prove the resulting
-total is below target. The local adapter never creates a purchase. This design
-does not enable live eBay offers or acceptances.
+The user sets one target total. When shipping and tax are known, the local
+simulation compares all-in totals with it. If either cost is unknown, policy
+uses item price as the comparison fallback and the UI keeps the all-in total
+unknown; this does not prove the eventual all-in amount is below target. A
+seller counter is accepted only when its comparison amount is strictly below
+target; equality does not qualify. The local adapter never creates a purchase.
+This design does not enable live eBay offers or acceptances.
 
 ## Requirements that remain provisional
 
@@ -88,11 +106,9 @@ does not enable live eBay offers or acceptances.
   same price is received. Also re-evaluate when seller concessions materially
   slow, even if counters are not identical. This interprets “offer received” as
   a seller counter; revise it if needed.
-- Use available shipping and tax estimates in the computed all-in total, while
-  preserving their estimated status for the UI. If either cost is unknown and
-  no explicit all-in seller total is available, ask rather than inventing a
-  total. Automatic acceptance remains strictly below the target using the
-  available all-in total.
+- The current unknown-cost comparison fallback is item price, with the all-in
+  total left unavailable in the UI. Revisit this only with a separate product
+  decision; do not describe the fallback as proof of an under-target total.
 
 ## End-to-end behavior contract
 
@@ -106,7 +122,8 @@ does not enable live eBay offers or acceptances.
    range for Continue.
 4. **Plan and act:** only after Continue is permitted, the strategy chooses a
    price in that range; validate it immediately before calling the mock Offer
-   API. Enforce the target, current seller price, availability, and offer count.
+   API. Enforce the target comparison amount, current seller price,
+   availability, and offer count.
 5. **Wait and observe:** after a buyer offer, wait for the seller response; do
    not ask the user to continue just because the latest offer is from the buyer.
    Preserve the requested ten-second delay between simulated turns, then append
@@ -119,8 +136,9 @@ does not enable live eBay offers or acceptances.
    one-turn approval for only the displayed action.
 8. **Finish:** stop on unavailable/ended listing, exhausted offers, user stop,
    or a policy decision that no worthwhile permitted offer remains. Accept a
-   seller counter only when its verifiable total is strictly below target. The
-   demo uses only the local adapter.
+   seller counter only when the applicable comparison amount is strictly
+   below target (all-in when known, item price when shipping or tax is unknown).
+   The demo uses only the local adapter.
 
 ## Proposed strategy: save money without wasting the opportunity
 
@@ -166,8 +184,9 @@ five offers. The user's target is the sole hard all-in spending limit.
    seller is responsive or the deal is still within the market's reasonable
    range.
 6. **Stop asking after every turn:** Continue without a user prompt when a
-   permitted offer remains. Ask only when material information conflicts,
-   costs prevent checking the target, or the strategy cannot safely proceed.
+   permitted offer remains. Unknown costs alone do not trigger a pause in the
+   current implementation. Other policy pauses remain visible, but the UI does
+   not yet provide reason-specific approval and resume actions.
 
 The first version should use transparent deterministic signals, not invented
 acceptance probabilities. Strategy tests and seller scenarios should tune the
@@ -236,9 +255,10 @@ is written down.
 - User confirmation for the local simulation and the resulting audit history.
 
 Implement the pure Continue / Ask user / Accept / Stop policy. Accept a seller
-counter only when its verifiable all-in total is strictly below target. The
-policy enforces target, availability, and the five-offer ceiling
-deterministically. This local-only simulation cannot create a purchase.
+counter only when its comparison amount is strictly below target: all-in when
+known, or item price when shipping or tax is unknown. The policy enforces the
+target comparison, availability, and five-offer ceiling deterministically.
+This local-only simulation cannot create a purchase.
 
 **Tests:**
 
@@ -251,8 +271,9 @@ deterministically. This local-only simulation cannot create a purchase.
 - No buyer offer reaches or exceeds the listing ask/latest seller counter or
   target. Stale availability, offer limit, one-active-negotiation, and
   action-scoped approvals are enforced.
-- Unknown cost estimates remain visibly unknown; automatic acceptance is
-  blocked if the all-in target cannot be checked.
+- Unknown cost estimates remain visibly unknown; the simulation uses item
+  price as its comparison fallback and does not claim the all-in target is
+  verified.
 - Claims, observed facts, market estimates, and seller messages remain distinct.
 
 **Exit:** Table-driven policy tests cover every action and pause without a model
@@ -284,7 +305,8 @@ target, correct below-target acceptance, one-active-negotiation, and no network
 or real-time wait.
 
 **Exit:** A user can complete the local demo negotiation with deterministic
-behavior and all price/approval checks at the Offer API boundary.
+buyer checks, replayable seeded seller behavior, and all price/approval checks
+at the Offer API boundary.
 
 **Implementation status (2026-12-16): Complete.** `negotiate/engine.py` runs
 the local mock Offer API through deterministic policy, waits ten seconds
@@ -354,7 +376,7 @@ runs without the model.
 **Goal:** Make the verified backend behavior understandable and easy to
 control.
 
-**Work:** Connect start, automatic running/wait, safety pause, and stop states
+**Work:** Connect start, automatic running/wait, policy pause, and stop states
 to FastAPI and React. Collect the single target total and show total-cost
 uncertainty. Default to the progress bar; put decision details, trace, and
 chronological offer history behind collapsed controls. Show offer price/total,
@@ -366,21 +388,22 @@ cost information and start a new simulation.
 
 **Tests:** API and frontend interaction tests cover target-only start,
 progress-only default, expanded history/trace, automatic buyer-pending wait,
-cost-related pause explanation and safe stop, unavailable removal, and
+unknown-cost disclosure and item-price fallback, unavailable removal, and
 acceptance within/outside authorization. Verify the frontend cannot change
 policy or exceed the target. Automatic retries must not duplicate offers.
 
 **Exit:** The full mock negotiation works in the UI through FastAPI, with no
 business rules duplicated in React.
 
-**Implementation status (2026-12-16): Complete for the current local-demo
-scope.** FastAPI accepts one target total, returns engine state/history/audit
-trace, and exposes stop. React submits the target, shows progress by default,
-keeps decision details, the decision trace, and offer history collapsed, and
-explains cost-related pauses with a safe stop action. Six frontend tests, five
-API tests, and the production frontend build pass. The complete Python suite
-passes with 103 tests. Broader seller-scenario and asynchronous polling
-evaluation remains in Phase 6.
+**Implementation status (reconciled 2026-12-17):** The current UI/API supports
+target-only start, progress, collapsed decision trace/history, status, and
+stop. The UI explains `awaiting_user` and directs the user to stop/restart, but
+the API has no reason-specific approval or resume action; that part of the
+planned interaction is incomplete. Unknown costs are disclosed and use the
+item-price fallback described above. The six frontend tests, five API tests,
+and 103-test Python-suite count below are the historical 2026-12-16 record, not
+verification performed during this documentation reconciliation. Broader
+seller-scenario and asynchronous polling evaluation remains in Phase 6.
 
 ### Phase 6 — Evaluate scenarios and tune defaults
 
