@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import random
 from typing import Callable, Protocol
 
 from ..shared.models import Listing, NegotiationEvent
@@ -29,18 +30,50 @@ class SellerModel(Protocol):
 
 
 class MockSellerModel:
-    """Predictable seller for automated tests."""
+    """Gradual probabilistic seller for the local negotiation simulation."""
 
-    def __init__(self, reservation_price: float = 142.0) -> None:
+    def __init__(self, reservation_price: float = 142.0, *, seed: int | str | None = None) -> None:
         self.reservation_price = reservation_price
+        self._random = random.Random(seed)
 
     def respond(self, listing: Listing, offer_price: float, history: list[NegotiationEvent]) -> SellerResponse:
-        if offer_price >= self.reservation_price:
+        offer_cents = int(round(offer_price * 100))
+        reservation = min(self.reservation_price, listing.price)
+        reservation_cents = int(round(reservation * 100))
+        if offer_cents >= reservation_cents:
             return SellerResponse("accepted", f"I accept ${offer_price:.2f}.", offer_price)
-        counter = round(max(self.reservation_price, (offer_price + self.reservation_price) / 2), 2)
+
+        if offer_cents * 100 >= reservation_cents * 95 and self._random.random() < 0.20:
+            return SellerResponse("accepted", f"I can accept ${offer_price:.2f}.", offer_price)
+
+        seller_turns = sum(event.actor == "seller" for event in history)
+        decline_probability = min(0.08, 0.01 + 0.015 * seller_turns)
+        if self._random.random() < decline_probability:
+            return SellerResponse("declined", "Thanks for the offer, but I can't accept it.")
+
+        previous_counter = next(
+            (
+                event.price
+                for event in reversed(history)
+                if event.actor == "seller" and event.event_type == "countered" and event.price is not None
+            ),
+            None,
+        )
+        if previous_counter is None:
+            counter = round(listing.price, 2)
+            message = f"My asking price is ${counter:.2f}."
+        else:
+            current_price = max(previous_counter, reservation)
+            remaining_gap = current_price - reservation
+            concession = remaining_gap * self._random.uniform(0.10, 0.20)
+            counter = round(max(reservation, current_price - concession, offer_price + 0.01), 2)
+            current_price = round(current_price, 2)
+            if current_price > reservation and counter >= current_price:
+                counter = round(max(reservation, current_price - 0.01), 2)
+            message = f"I can come down to ${counter:.2f}."
         return SellerResponse(
             "countered",
-            f"I can meet you at ${counter:.2f}. The bag is in excellent condition and has a clean interior.",
+            message,
             counter,
         )
 

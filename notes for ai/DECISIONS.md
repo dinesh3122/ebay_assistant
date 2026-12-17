@@ -26,6 +26,7 @@
 - Maximum of five buyer offers.
 - Starting negotiation authorizes only the local simulated offer loop and simulated acceptance below target. It does not call live eBay offer or acceptance APIs and does not authorize a purchase or charge.
 - The existing seller model is sufficient for negotiation evaluation; an LLM seller simulator is not needed.
+- The local seller simulation uses one gradual profile with a private reservation price capped at the listing ask, since the ask itself is an available purchase price. It accepts at or above that effective reservation, has a 20% acceptance chance from 95% up to (but not including) the reservation, and otherwise counters except for a decline chance that grows from 1% by 1.5 percentage points per prior seller response up to 8%. The first counter repeats the listing ask; later counters move 10–20% of the remaining gap toward the reservation. Monetary thresholds use cents. Each API run seeds this behavior from its negotiation ID so a run can be replayed.
 - The seller model should mirror the eBay offer/counter/accept/reject state and response shapes closely enough that the Transaction service can later swap in the real eBay adapter.
 - The API should accept any eBay category; initial automated tests will focus on jackets.
 - Saved, sanitized API fixtures are allowed for repeatable tests.

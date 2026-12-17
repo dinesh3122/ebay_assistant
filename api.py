@@ -526,16 +526,19 @@ def create_app() -> FastAPI:
                     ) if value
                 ),
             )
+            negotiation_id = uuid4().hex
             offer_api = MockOfferApi(
                 target_listing,
-                MockSellerModel(reservation_price=round(target_listing.price * 0.85, 2)),
+                MockSellerModel(
+                    reservation_price=round(target_listing.price * 0.85, 2),
+                    seed=negotiation_id,
+                ),
                 currency=currency_code,
                 eligible=True,
             )
             search_service, _ = _services()
             availability_check = _create_availability_checker(search_service, postal_code)
             engine = _create_negotiation_engine(context, offer_api, availability_check)
-            negotiation_id = uuid4().hex
             run = NegotiationRun(
                 negotiation_id=negotiation_id,
                 search_id=payload.search_id,

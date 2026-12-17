@@ -70,7 +70,7 @@ class ToolAgentTests(unittest.TestCase):
             self.comparables,
             target_price=130.0,
             budget_ceiling=135.0,
-            seller_model=MockSellerModel(reservation_price=142.0),
+            seller_model=MockSellerModel(reservation_price=142.0, seed=0),
             client=client,
         )
 
@@ -103,7 +103,9 @@ class ToolAgentTests(unittest.TestCase):
         agent = self.make_agent()
         agent.execute_tool("send_offer", {"price": 117.0, "message": "Opening offer."})
         snapshot = agent.execute_tool("refresh_market_snapshot", {})
-        self.assertEqual(snapshot["observed_seller_prices"], [142])
+        observed_prices = snapshot["observed_seller_prices"]
+        self.assertEqual(len(observed_prices), 1)
+        self.assertEqual(observed_prices[0], self.target.price)
         self.assertEqual(snapshot["comparable_count"], 19)
 
     def test_seller_signals_are_generated_by_llm_judge(self):

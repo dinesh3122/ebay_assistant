@@ -62,6 +62,11 @@ def seed_search(monkeypatch, *, tax_price="5.00"):
     monkeypatch.setattr(api, "_active_negotiation_by_search", {})
     monkeypatch.setattr(
         api,
+        "MockSellerModel",
+        lambda reservation_price, seed=None: MockSellerModel(reservation_price=reservation_price, seed=0),
+    )
+    monkeypatch.setattr(
+        api,
         "_create_availability_checker",
         lambda _services, _postal_code: lambda facts: facts.availability,
         raising=False,
@@ -111,6 +116,31 @@ def test_start_negotiation_accepts_target_only_and_serializes_engine_state(monke
     assert final["offer_history"]
     assert final["trace"]
     assert final["offer_history"][-1]["estimated_total"] < final["target_total"]
+
+
+def test_negotiation_id_seeds_seller_for_reproducible_runs(monkeypatch):
+    seed_search(monkeypatch)
+    captured = {}
+
+    def seller_factory(reservation_price, seed=None):
+        captured["seed"] = seed
+        return MockSellerModel(reservation_price=reservation_price, seed=seed)
+
+    monkeypatch.setattr(api, "MockSellerModel", seller_factory)
+    client = TestClient(api.create_app())
+
+    response = client.post(
+        "/api/negotiations",
+        json={
+            "search_id": "search-1",
+            "listing_id": "item-1",
+            "target_total": 100,
+            "confirmed": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured["seed"] == response.json()["negotiation_id"]
 
 
 def test_start_negotiation_requires_target_and_rejects_legacy_maximum_field(monkeypatch):

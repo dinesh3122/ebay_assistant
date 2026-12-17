@@ -5,7 +5,7 @@ from ebay_negotiation_agent.transaction.offer_api import MockOfferApi
 
 def build_offer_api(reservation_price=142.0):
     listing = get_mock_listings()[8]
-    return MockOfferApi(listing, MockSellerModel(reservation_price=reservation_price))
+    return MockOfferApi(listing, MockSellerModel(reservation_price=reservation_price, seed=0))
 
 
 def make_offer(api, price=120.0, message="Opening offer."):
