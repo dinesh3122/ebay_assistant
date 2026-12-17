@@ -37,8 +37,6 @@ class MockSellerModel:
     def respond(self, listing: Listing, offer_price: float, history: list[NegotiationEvent]) -> SellerResponse:
         if offer_price >= self.reservation_price:
             return SellerResponse("accepted", f"I accept ${offer_price:.2f}.", offer_price)
-        if offer_price < listing.price * 0.60:
-            return SellerResponse("declined", "I cannot consider an offer that far below the listing price.")
         counter = round(max(self.reservation_price, (offer_price + self.reservation_price) / 2), 2)
         return SellerResponse(
             "countered",
