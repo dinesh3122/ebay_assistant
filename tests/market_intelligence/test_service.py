@@ -111,3 +111,33 @@ def test_insufficient_sample_triggers_seed_first_search_expansion():
 
 def test_default_market_sample_size_is_32():
     assert MarketIntelligenceService().minimum_sample_size == 32
+
+
+def test_insufficient_sample_is_explicit_and_returns_high_score_seed_ids():
+    listings = [listing("high", "50.00"), listing("low", "60.00")]
+    matches = [
+        MatchResult(listings[0], 0.08, 95.0, "STRONG_MATCH", None),
+        MatchResult(listings[1], 0.04, 70.0, "POSSIBLE_MATCH", None),
+    ]
+
+    report = MarketIntelligenceService(minimum_sample_size=3).analyze(listings, matches)
+
+    assert report.sample_size == 2
+    assert report.sample_sufficient is False
+    assert report.expansion_needed is True
+    assert report.expansion_performed is False
+    assert report.seed_listing_ids == ("high", "low")
+    assert "INSUFFICIENT_COMPARABLES" in report.warnings
+
+
+def test_no_priced_listings_are_reported_without_inventing_market_statistics():
+    unpriced = listing("unpriced", "50.00", shipping=None)
+    unpriced = SearchListing(**{**unpriced.__dict__, "item_price": None})
+
+    report = MarketIntelligenceService(minimum_sample_size=1).analyze([unpriced], [match(unpriced)])
+
+    assert report.market_summary is None
+    assert report.assessments == ()
+    assert report.sample_size == 0
+    assert "NO_PRICED_LISTINGS" in report.warnings
+    assert "INSUFFICIENT_COMPARABLES" in report.warnings

@@ -155,13 +155,13 @@ def assess_condition(listing: "SearchListing") -> ConditionAssessment:
 
 
 def _search_listing_price(listing: "SearchListing") -> float | None:
-    """Return item price plus shipping, excluding tax."""
+    """Return item price plus known shipping, excluding tax."""
 
-    if listing.item_price is None:
+    if listing.item_price is None or listing.shipping_price is None:
         return None
     try:
         item_price = float(listing.item_price)
-        shipping = float(listing.shipping_price or 0)
+        shipping = float(listing.shipping_price)
     except (TypeError, ValueError):
         return None
     return round(item_price + shipping, 2)
@@ -186,6 +186,11 @@ class MarketIntelligenceService:
         self.minimum_sample_size = minimum_sample_size
         self.raw_match_threshold = raw_match_threshold
 
+    def summarize_comparables(self, listings: Sequence[Listing]) -> MarketSummary:
+        """Return market facts for already selected comparable listings."""
+
+        return summarize_market(list(listings))
+
     def select_comparables(
         self,
         listings: Sequence["SearchListing"],
@@ -193,14 +198,15 @@ class MarketIntelligenceService:
     ) -> tuple["SearchListing", ...]:
         """Select comparable listings using raw RRF scores only."""
 
+        available = tuple(listing for listing in listings if _is_active(listing))
         if not matches:
-            return tuple(listings)
+            return available
         raw_scores = {match.listing.item_id: match.raw_score for match in matches}
         top_raw_score = max(raw_scores.values(), default=0.0)
         cutoff = top_raw_score * self.raw_match_threshold
         return tuple(
             listing
-            for listing in listings
+            for listing in available
             if raw_scores.get(listing.item_id, 0.0) >= cutoff
         )
 
@@ -211,7 +217,10 @@ class MarketIntelligenceService:
     ) -> tuple[str, ...]:
         """Return high-raw-score listing IDs for seed-first expansion."""
 
-        ordered = sorted(matches, key=lambda match: (-match.raw_score, match.listing.item_id))
+        ordered = sorted(
+            (match for match in matches if _is_active(match.listing)),
+            key=lambda match: (-match.raw_score, match.listing.item_id),
+        )
         return tuple(match.listing.item_id for match in ordered[:limit])
 
     def analyze(
@@ -239,7 +248,11 @@ class MarketIntelligenceService:
             and search_request is not None
             and working_matches
         ):
-            seeds = tuple(match.listing for match in self._ordered_matches(working_matches)[:10])
+            seeds = tuple(
+                match.listing
+                for match in self._ordered_matches(working_matches)
+                if _is_active(match.listing)
+            )[:10]
             expand = getattr(search_service, "expand_from_seeds", None)
             rank = getattr(search_service, "rank_listings", None)
             if expand is not None and rank is not None:
@@ -268,6 +281,8 @@ class MarketIntelligenceService:
 
         assessments: list[ListingMarketAssessment] = []
         for listing in working_listings:
+            if not _is_active(listing):
+                continue
             market_price = _search_listing_price(listing)
             if market_price is None or summary is None:
                 continue
@@ -336,6 +351,12 @@ def _summarize_prices(prices: list[float]) -> MarketSummary:
         first_quartile=round(_percentile(prices, 0.25), 2),
         third_quartile=round(_percentile(prices, 0.75), 2),
     )
+
+
+def _is_active(listing: "SearchListing") -> bool:
+    return listing.availability.upper() not in {
+        "UNAVAILABLE", "OUT_OF_STOCK", "TEMPORARILY_OUT_OF_STOCK", "SOLD_OUT", "ENDED", "DELETED",
+    }
 
 
 def _recommendation(score: int) -> str:
