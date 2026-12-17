@@ -71,6 +71,20 @@ def test_rrf_combines_ranked_lists_and_supports_missing_items():
     assert set(fused) == {"a", "b"}
 
 
+def test_weighted_rrf_gives_image_half_of_the_available_signal_weight():
+    fused = reciprocal_rank_fusion(
+        {
+            "bm25": [RankedItem("text", 1.0, 1)],
+            "embedding": [RankedItem("text", 1.0, 1)],
+            "resnet": [RankedItem("image", 1.0, 1)],
+        },
+        k=60,
+        weights={"bm25": 0.25, "embedding": 0.25, "resnet": 0.50},
+    )
+
+    assert abs(fused["image"] - fused["text"]) < 1e-12
+
+
 def test_matching_service_uses_bm25_embedding_and_resnet_signals():
     listings = [
         listing("text", "Black leather jacket", "cropped jacket with silver hardware"),
@@ -81,7 +95,7 @@ def test_matching_service_uses_bm25_embedding_and_resnet_signals():
         "black leather cropped jacket", listings, query_image=b"image"
     )
     assert {result.listing.item_id for result in results} == {"text", "semantic", "visual"}
-    assert results[0].evidence.ranking_version == "matching-rrf-v1"
+    assert results[0].evidence.ranking_version == "matching-rrf-v2"
     assert all(0 <= result.match_score <= 100 for result in results)
     assert all(result.raw_score >= 0 for result in results)
     assert any(result.evidence.resnet_rank is not None for result in results)

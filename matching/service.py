@@ -21,6 +21,11 @@ if TYPE_CHECKING:
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 logger = logging.getLogger(__name__)
+MATCHING_PROVIDER_WEIGHTS = {
+    "bm25": 0.25,
+    "embedding": 0.25,
+    "resnet": 0.50,
+}
 
 
 def tokenize(text: str) -> list[str]:
@@ -79,7 +84,7 @@ class MatchEvidence:
     resnet_score: float | None
     rrf_score: float
     matched_terms: tuple[str, ...] = ()
-    ranking_version: str = "matching-rrf-v1"
+    ranking_version: str = "matching-rrf-v2"
 
 
 @dataclass(frozen=True)
@@ -274,14 +279,17 @@ def rank_scores(scores: dict[str, float]) -> list[RankedItem]:
 
 
 def reciprocal_rank_fusion(
-    rankings: dict[str, Sequence[RankedItem]], k: int = 60
+    rankings: dict[str, Sequence[RankedItem]],
+    k: int = 60,
+    weights: dict[str, float] | None = None,
 ) -> dict[str, float]:
-    """Combine ranked lists using classic equal-weight reciprocal rank fusion."""
+    """Combine ranked lists with weighted reciprocal rank fusion."""
 
     fused: dict[str, float] = {}
-    for ranking in rankings.values():
+    for name, ranking in rankings.items():
+        weight = 1.0 if weights is None else weights.get(name, 1.0)
         for item in ranking:
-            fused[item.item_id] = fused.get(item.item_id, 0.0) + 1.0 / (k + item.rank)
+            fused[item.item_id] = fused.get(item.item_id, 0.0) + weight / (k + item.rank)
     return fused
 
 
@@ -337,7 +345,11 @@ class MatchingService:
         provider_rankings = {
             name: rank_scores(scores) for name, scores in provider_scores.items()
         }
-        fused = reciprocal_rank_fusion(provider_rankings, k=self.rrf_k)
+        fused = reciprocal_rank_fusion(
+            provider_rankings,
+            k=self.rrf_k,
+            weights=MATCHING_PROVIDER_WEIGHTS,
+        )
         max_score = max(fused.values(), default=0.0)
         ranks = {
             name: {item.item_id: item.rank for item in ranking}
