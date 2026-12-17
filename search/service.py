@@ -85,6 +85,26 @@ class SearchService:
             matches=match_results,
         )
 
+    def check_availability(self, item_id: str, *, postal_code: str) -> str:
+        """Re-fetch one item immediately before a negotiation offer."""
+
+        try:
+            item = self.ebay.get_item(item_id, postal_code=postal_code)
+        except EbayApiError as error:
+            if error.status_code == 404:
+                return "UNAVAILABLE"
+            raise
+        if not isinstance(item, dict) or not item:
+            return "UNKNOWN"
+        availabilities = item.get("estimatedAvailabilities") or []
+        has_status = bool(item.get("estimatedAvailabilityStatus")) or any(
+            isinstance(value, dict) and value.get("estimatedAvailabilityStatus")
+            for value in availabilities
+        ) or bool(item.get("itemEndDate"))
+        if not has_status:
+            return "UNKNOWN"
+        return _availability(item)
+
     def rank_listings(
         self, request: SearchRequest, listings: tuple[SearchListing, ...] | list[SearchListing]
     ) -> tuple[MatchResult, ...]:

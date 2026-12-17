@@ -8,8 +8,12 @@ sanitized sample fixture in `tests/search/image.png` and are starter values;
 you can replace the image and edit the description before searching. The
 results view only shows listings with a match score of 50/100 or higher.
 
-The browser only displays returned listing data. Negotiation remains a local
-demo interaction and does not send offers or contact sellers.
+The browser only displays returned listing data. For negotiation, the user
+enters one all-in target total. The deterministic agent runs against the local
+mock seller, automatically accepting a seller counter only when its known
+total is strictly below that target. Decision details, the decision trace, and
+offer history start collapsed. No live eBay offer, acceptance, purchase, or
+charge is made.
 
 ## Run locally
 

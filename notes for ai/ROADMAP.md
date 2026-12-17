@@ -2,6 +2,32 @@
 
 The project is developed in execution order. Each phase must have passing tests and a reviewable result before the next phase begins.
 
+## Negotiation agent rebuild status (2026-12-16)
+
+The detailed, controlling plan for the current negotiation rebuild is
+[`NEGOTIATION_AGENT_PLAN.md`](NEGOTIATION_AGENT_PLAN.md). Its phase numbers are
+separate from the broader product phases below. It supersedes older agent
+requirements in this roadmap that describe a separate maximum budget or let an
+LLM direct offers.
+
+- Phase 0, reproduce and freeze the reported failures: complete. Equivalent
+  regression coverage now targets the active deterministic engine.
+- Phase 1, complete target-only state and deterministic policy: complete.
+- Phase 2, automatic local seller-model loop: complete, including the
+  ten-second injectable turn delay and fresh availability check before offers.
+- Phase 3, market-informed offer strategy: implemented; its pacing thresholds
+  remain provisional pending scenario evaluation.
+- Phase 4, constrained LLM assistance: deferred; the active path does not need
+  an LLM to choose or authorize actions.
+- Phase 5, API and UI integration: complete for the current local-demo scope;
+  the target-only start/status/stop flow and pause explanation are tested.
+  Broader asynchronous polling and seller-scenario evaluation belongs to Phase 6.
+- Phase 6, scenario evaluation and strategy tuning: not started.
+
+The current flow takes one all-in target, accepts a simulated seller counter
+only when its known total is strictly below that target, and performs no live
+eBay offer, acceptance, purchase, or charge.
+
 ## Phase 0A — Sandbox application authorization
 
 ### Goal
@@ -124,8 +150,8 @@ Make the deterministic search and market-intelligence flow fully clickable.
 - Add image/text search inputs, required size, and jacket filters.
 - Display the interpreted query, active listings, price distribution, scores, and warnings.
 - Add no-match and weak-match states.
-- Add the negotiation start screen and budget prompt.
-- Display negotiation status and transcript views using the existing seller model.
+- Add the negotiation start screen and single all-in target prompt.
+- Display deterministic seller-model progress, with decision details and offer history available on demand.
 
 ### Exit criteria
 
@@ -144,7 +170,7 @@ Expose approved service capabilities through validated agent tools.
 - Define tool schemas around Search, Market Intelligence, Negotiate, and Transaction.
 - Wrap listing retrieval, market evidence, condition findings, offers, and approvals where appropriate.
 - Validate tool inputs and outputs at the boundary.
-- Keep budgets, approvals, offer counts, and state transitions deterministic.
+- Keep target checks, approvals, offer counts, and state transitions deterministic.
 
 ### Exit criteria
 
@@ -186,7 +212,7 @@ Connect the negotiation agent to validated tools without weakening deterministic
 ### Exit criteria
 
 - The agent completes bounded negotiations using the approved tools.
-- The agent cannot bypass budget, approval, offer-count, or one-active-negotiation rules.
+- The agent cannot bypass target, approval, offer-count, or one-active-negotiation rules.
 
 ## Phase 5 — Negotiation evaluations
 
@@ -196,7 +222,7 @@ Evaluate the connected negotiation agent against repeatable seller and safety sc
 
 ### Scope
 
-- Evaluate acceptance, rejection, seller counters, budget limits, offer limits, unavailable listings, and required approvals.
+- Evaluate acceptance, rejection, seller counters, target checks, offer limits, unavailable listings, and required approvals.
 - Use the existing seller model.
 - Measure tool-selection correctness, policy compliance, negotiation completion, and unnecessary user interruptions.
 - Record evaluation results and regressions.

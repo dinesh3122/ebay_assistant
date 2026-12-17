@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
@@ -21,36 +22,40 @@ from .auth.auth import EbayAuthError, EbayAuthConfig
 from .matching.configuration import matching_service_from_env
 from .market_intelligence import MarketIntelligenceService
 from .market_intelligence.market import ListingMarketAssessment, MarketIntelligenceReport
-from .negotiate.agent import ToolCallingNegotiationAgent
+from .negotiate.engine import DeterministicNegotiationEngine, NegotiationResult
 from .negotiate.seller import MockSellerModel
+from .negotiate.state import (
+    AuthorizedAction,
+    CostEstimate,
+    CostEstimateStatus,
+    ListingAvailability,
+    ListingFacts,
+    MarketPriceDistribution,
+    Money,
+    NegotiationContext,
+    OfferActor,
+    OfferKind,
+)
 from .search import EbayApiError, EbayClient, NoMatchQueryStore, SearchRequest, SearchService
 from .search.models import SearchListing, SearchResult
 from .search.pricing import display_price_label, market_price
-from .shared.models import Listing, NegotiationState
+from .shared.models import Listing
 from .transaction.offer_api import MockOfferApi
 
 
 logger = logging.getLogger(__name__)
 _session_lock = threading.RLock()
-_search_sessions: dict[str, tuple[SearchResult, MarketIntelligenceReport]] = {}
+_search_sessions: dict[str, tuple[SearchResult, MarketIntelligenceReport, str]] = {}
 _negotiations: dict[str, "NegotiationRun"] = {}
 _active_negotiation_by_search: dict[str, str] = {}
 
 
 class NegotiationStartPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     search_id: str = Field(min_length=1, max_length=64)
     listing_id: str = Field(min_length=1, max_length=200)
-    budget: float = Field(gt=0, le=1_000_000)
-    target_total: float | None = Field(default=None, gt=0, le=1_000_000)
-    confirmed: bool
-
-
-class NegotiationMessagePayload(BaseModel):
-    message: str = Field(min_length=1, max_length=1000)
-
-
-class NegotiationBudgetPayload(BaseModel):
-    budget: float = Field(gt=0, le=1_000_000)
+    target_total: float = Field(gt=0, le=1_000_000)
     confirmed: bool
 
 
@@ -59,68 +64,71 @@ class NegotiationRun:
     negotiation_id: str
     search_id: str
     item_id: str
-    budget_total: float
-    tax_estimate_missing: bool
-    agent: ToolCallingNegotiationAgent
+    engine: DeterministicNegotiationEngine
     status: str = "running"
     message: str = "Starting the seller-model negotiation."
     error: str | None = None
 
     def response(self) -> dict[str, object]:
-        decision = self.agent.decision_summary()
-        offer_history = self.agent.offer_history()
-        latest_offer = offer_history[-1] if offer_history else None
-        budget_state = self.agent.budget_state
-        known_costs = sum(float(cost.amount) for cost in (
-            budget_state.known_shipping,
-            budget_state.known_tax,
-            budget_state.estimated_shipping,
-            budget_state.estimated_tax,
-        ) if cost is not None)
-        can_accept_counter = bool(
-            latest_offer
-            and latest_offer["actor"] == "seller"
-            and latest_offer["status"] == "PENDING"
-            and latest_offer["price"] <= self.agent.budget_ceiling
+        state = self.engine.state
+        decision = self.engine.last_decision or self.engine.policy.evaluate(state)
+        offer_history = _serialize_offer_history(state.offer_history)
+        latest_buyer = next(
+            (
+                event for event in reversed(state.offer_history)
+                if event.actor is OfferActor.BUYER and event.kind in {OfferKind.OFFER, OfferKind.COUNTER}
+            ),
+            None,
         )
-        can_continue = self.agent.state == NegotiationState.OFFER_SENT and self.agent.offers_sent < self.agent.max_offers
-        market = self.agent.market_summary
+        distribution = state.market_distribution
+        market = None if distribution is None else {
+            "sample_size": distribution.sample_size,
+            "median_price": float(distribution.median_total.amount),
+            "first_quartile": float(distribution.first_quartile_total.amount),
+            "third_quartile": float(distribution.third_quartile_total.amount),
+            "standard_deviation": float(distribution.standard_deviation.amount),
+            "confidence": distribution.confidence,
+            "source": distribution.source,
+            "currency": distribution.median_total.currency,
+        }
+        shipping_missing = state.listing.shipping.status is CostEstimateStatus.UNKNOWN
+        tax_missing = state.listing.tax.status is CostEstimateStatus.UNKNOWN
         return {
             "negotiation_id": self.negotiation_id,
             "search_id": self.search_id,
             "listing_id": self.item_id,
             "status": self.status,
-            "state": self.agent.state.value,
+            "state": decision.action.value,
             "message": self.message,
             "error": self.error,
-            "budget_total": self.budget_total,
-            "target_total": round(self.agent.target_price + known_costs, 2),
-            "target_item_price": self.agent.target_price,
-            "item_offer_ceiling": self.agent.budget_ceiling,
-            "tax_estimate_missing": self.tax_estimate_missing,
-            "offers_sent": self.agent.offers_sent,
-            "max_offers": self.agent.max_offers,
-            "offers_remaining": decision["offers_remaining"],
-            "budget_remaining": decision["budget_remaining"],
-            "decision_action": decision["action"],
-            "decision_reason_code": decision["reason_code"],
-            "decision_rationale": decision["rationale"],
-            "permitted_offer_range": decision["offer_range"],
-            "decision_evidence": decision["evidence_refs"],
-            "latest_buyer_offer": decision["latest_buyer_offer"],
-            "offer_strategy": decision["offer_strategy"],
-            "market_evidence": asdict(market) if market else None,
-            "offer_history": offer_history,
-            "can_continue": can_continue and self.status == "active",
-            "can_accept_counter": can_accept_counter and self.status in {"active", "awaiting_user"},
-            "can_continue_after_counter": self.status == "awaiting_user" and decision["reason_code"] in {"counter_requires_user_choice", "counter_exceeds_target"},
-            "can_continue_after_no_progress": self.status == "awaiting_user" and decision["reason_code"] == "no_progress_requires_user_choice",
-            "can_change_budget": self.status == "awaiting_user",
-            "offer_api": {
-                "negotiation_id": getattr(self.agent.offer_api, "negotiation_id", None),
-                "latest_offer": getattr(self.agent.offer_api, "latest_offer", None),
+            "target_total": float(state.target_total.amount),
+            "currency": state.target_total.currency,
+            "shipping_estimate_missing": shipping_missing,
+            "tax_estimate_missing": tax_missing,
+            "offers_sent": state.buyer_offers_sent,
+            "max_offers": state.buyer_offer_limit,
+            "offers_remaining": state.offers_remaining,
+            "decision_action": decision.action.value,
+            "decision_reason_code": decision.reason_code,
+            "decision_rationale": decision.rationale,
+            "decision_evidence": list(decision.evidence),
+            "latest_buyer_offer": None if latest_buyer is None else {
+                "price": float(latest_buyer.item_price.amount),
+                "estimated_total": None if latest_buyer.total_price is None else float(latest_buyer.total_price.amount),
+                "currency": latest_buyer.item_price.currency,
             },
-            "transcript": [asdict(event) for event in self.agent.history],
+            "market_evidence": market,
+            "offer_history": offer_history,
+            "trace": [
+                {
+                    "actor": event.actor,
+                    "event_type": event.event_type,
+                    "message": event.message,
+                    "created_at": event.created_at.isoformat() if event.created_at else None,
+                    "evidence": list(event.evidence),
+                }
+                for event in state.audit_events
+            ],
         }
 
 
@@ -223,43 +231,109 @@ def _domain_listing(
     )
 
 
-def _finish_run(run: NegotiationRun, result: object) -> None:
+def _availability_from_status(status: object) -> ListingAvailability:
+    value = str(status or "UNKNOWN").upper()
+    if value in {"AVAILABLE", "IN_STOCK"}:
+        return ListingAvailability.AVAILABLE
+    if value in {"UNAVAILABLE", "OUT_OF_STOCK", "TEMPORARILY_OUT_OF_STOCK", "SOLD_OUT", "ENDED", "DELETED"}:
+        return ListingAvailability.UNAVAILABLE
+    return ListingAvailability.UNKNOWN
+
+
+def _create_availability_checker(search_service: object, postal_code: str):
+    def check(listing: ListingFacts) -> ListingAvailability:
+        check_method = getattr(search_service, "check_availability", None)
+        status = check_method(listing.item_id, postal_code=postal_code) if callable(check_method) else listing.availability.value
+        return _availability_from_status(status)
+
+    return check
+
+
+def _create_negotiation_engine(
+    state: NegotiationContext,
+    offer_api: MockOfferApi,
+    availability_check,
+) -> DeterministicNegotiationEngine:
+    return DeterministicNegotiationEngine(
+        state,
+        offer_api,
+        availability_check=availability_check,
+        turn_delay_seconds=float(os.getenv("NEGOTIATION_TURN_DELAY_SECONDS", "10")),
+    )
+
+
+def _market_distribution(report: MarketIntelligenceReport, currency: str) -> MarketPriceDistribution | None:
+    summary = report.market_summary
+    if summary is None or summary.sample_size < 1:
+        return None
+    return MarketPriceDistribution(
+        sample_size=summary.sample_size,
+        median_total=Money(summary.median_price, currency),
+        first_quartile_total=Money(summary.first_quartile, currency),
+        third_quartile_total=Money(summary.third_quartile, currency),
+        standard_deviation=Money(summary.standard_deviation, currency),
+        source=report.source,
+        confidence=0.90 if report.sample_sufficient else 0.55,
+    )
+
+
+def _serialize_offer_history(events) -> list[dict[str, object]]:
+    serialized: list[dict[str, object]] = []
+    for index, event in enumerate(events):
+        if event.actor is OfferActor.BUYER and event.kind is OfferKind.ACCEPTED:
+            continue
+        status = event.kind.value.upper()
+        if event.actor is OfferActor.BUYER and event.kind in {OfferKind.OFFER, OfferKind.COUNTER}:
+            next_event = events[index + 1] if index + 1 < len(events) else None
+            status = {
+                OfferKind.COUNTER: "COUNTERED",
+                OfferKind.ACCEPTED: "SELLER_ACCEPTED",
+                OfferKind.DECLINED: "DECLINED",
+            }.get(next_event.kind, "PENDING") if next_event and next_event.actor is OfferActor.SELLER else "PENDING"
+        elif event.actor is OfferActor.SELLER and event.kind is OfferKind.COUNTER:
+            if any(
+                later.actor is OfferActor.BUYER
+                and later.kind is OfferKind.ACCEPTED
+                and later.offer_id == event.offer_id
+                for later in events[index + 1:]
+            ):
+                status = "ACCEPTED"
+            else:
+                status = "PENDING"
+        elif event.kind is OfferKind.ACCEPTED:
+            status = "SELLER_ACCEPTED"
+        serialized.append(
+            {
+                "offer_id": event.offer_id or f"event-{index}",
+                "actor": event.actor.value,
+                "price": float(event.item_price.amount),
+                "estimated_total": float(event.total_price.amount) if event.total_price else None,
+                "currency": event.item_price.currency,
+                "message": event.message,
+                "created_at": event.created_at.isoformat() if event.created_at else None,
+                "status": status,
+            }
+        )
+    return serialized
+
+
+def _finish_run(run: NegotiationRun, result: NegotiationResult) -> None:
     run.message = result.message
     run.error = None
-    if result.awaiting_user:
-        run.status = "awaiting_user"
-    elif run.agent.state in {NegotiationState.ACCEPTED, NegotiationState.CLOSED}:
-        run.status = "completed"
-    elif run.agent.state == NegotiationState.DECLINED:
-        run.status = "declined"
-    else:
-        run.status = "active"
-    if run.status in {"completed", "declined"}:
+    run.status = result.status
+    if run.status in {"completed", "stopped"}:
         with _session_lock:
             if _active_negotiation_by_search.get(run.search_id) == run.negotiation_id:
                 _active_negotiation_by_search.pop(run.search_id, None)
 
 
-def _run_agent(negotiation_id: str, action: str, message: str | None = None) -> None:
+def _run_engine(negotiation_id: str) -> None:
     with _session_lock:
         run = _negotiations.get(negotiation_id)
         if run is None or run.status == "stopped":
             return
     try:
-        if action == "start":
-            result = run.agent.start(user_approved=True)
-        elif action == "continue":
-            result = run.agent.continue_run()
-        elif action == "respond":
-            result = run.agent.resume_user(message or "")
-        elif action == "budget-change":
-            if message is None:
-                raise RuntimeError("A confirmed total budget is required")
-            run.agent.change_total_budget(float(message))
-            run.budget_total = float(run.agent.budget_state.user_total_budget.amount)
-            result = run.agent.continue_run()
-        else:
-            raise RuntimeError("Unsupported negotiation action")
+        result = run.engine.run()
         _finish_run(run, result)
     except Exception:
         logger.exception("Seller-model negotiation run failed")
@@ -341,7 +415,7 @@ def create_app() -> FastAPI:
         assessment_by_id = {assessment.item_id: assessment for assessment in report.assessments}
         search_id = uuid4().hex
         with _session_lock:
-            _search_sessions[search_id] = (result, report)
+            _search_sessions[search_id] = (result, report, payload.postal_code)
         listings = []
         for listing in result.listings:
             match = match_by_id.get(listing.item_id)
@@ -374,8 +448,6 @@ def create_app() -> FastAPI:
         payload: NegotiationStartPayload,
         background_tasks: BackgroundTasks,
     ) -> dict[str, object]:
-        from .negotiate.state import BudgetState, ConditionWarning, ListingAvailability, Money
-
         if not payload.confirmed:
             raise HTTPException(status_code=400, detail="Explicit confirmation is required")
         with _session_lock:
@@ -385,98 +457,95 @@ def create_app() -> FastAPI:
             if any(run.status in {"running", "active", "awaiting_user", "queued"} for run in _negotiations.values()):
                 raise HTTPException(status_code=409, detail="Only one negotiation may be active at a time")
 
-            search_result, report = stored
+            search_result, report, postal_code = stored
             listing_by_id = {listing.item_id: listing for listing in search_result.listings}
             target = listing_by_id.get(payload.listing_id)
             if target is None:
                 raise HTTPException(status_code=404, detail="Listing is not part of this search")
-            if target.availability in {"UNAVAILABLE", "OUT_OF_STOCK", "TEMPORARILY_OUT_OF_STOCK", "SOLD_OUT", "ENDED", "DELETED"}:
-                raise HTTPException(status_code=409, detail="This listing is no longer available")
-            if target.shipping_price is None:
-                raise HTTPException(status_code=422, detail="A shipping estimate is required for the budget check")
+            if "BEST_OFFER" not in target.buying_options:
+                raise HTTPException(status_code=409, detail="This listing does not support offers")
 
             assessment_by_id = {assessment.item_id: assessment for assessment in report.assessments}
             try:
                 target_listing = _domain_listing(target, assessment_by_id.get(target.item_id))
-                estimated_tax = float(target.tax_price) if target.tax_price is not None else 0.0
+                currency_code = target.currency or "USD"
+                target_price = Money(target.item_price, currency_code)
+                target_total = Money(payload.target_total, currency_code)
             except (ValueError, TypeError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-            item_offer_ceiling = round(payload.budget - target_listing.shipping - estimated_tax, 2)
-            if item_offer_ceiling <= 0:
-                raise HTTPException(
-                    status_code=422,
-                    detail="The budget must leave a positive amount for the item after estimated shipping and tax.",
-                )
-
-            comparable_ids = set(report.comparable_listing_ids)
-            comparables = []
-            for item_id, candidate in listing_by_id.items():
-                if item_id == target.item_id or (comparable_ids and item_id not in comparable_ids):
-                    continue
-                try:
-                    comparables.append(_domain_listing(candidate, assessment_by_id.get(item_id)))
-                except ValueError:
-                    continue
-            if not comparables:
-                comparables = [target_listing]
-
-            target_price = min(round(target_listing.price * 0.80, 2), item_offer_ceiling)
-            target_item_price = target_price
-            if payload.target_total is not None:
-                if payload.target_total > payload.budget:
-                    raise HTTPException(status_code=422, detail="The target total price cannot exceed the maximum total price.")
-                target_item_price = round(payload.target_total - target_listing.shipping - estimated_tax, 2)
-                if target_item_price <= 0:
-                    raise HTTPException(
-                        status_code=422,
-                        detail="The target total price must leave a positive amount for the item after known shipping and tax.",
-                    )
-            currency_code = target.currency or "USD"
-            if target.availability in {"AVAILABLE", "IN_STOCK"}:
-                availability = ListingAvailability.AVAILABLE
-            elif target.availability in {"UNAVAILABLE", "OUT_OF_STOCK", "TEMPORARILY_OUT_OF_STOCK", "SOLD_OUT", "ENDED", "DELETED"}:
-                availability = ListingAvailability.UNAVAILABLE
-            else:
-                availability = ListingAvailability.UNKNOWN
+            availability = _availability_from_status(target.availability)
+            shipping = (
+                CostEstimate(Money(target.shipping_price, currency_code), CostEstimateStatus.ESTIMATED, "eBay Browse estimate")
+                if target.shipping_price is not None
+                else CostEstimate(None, CostEstimateStatus.UNKNOWN)
+            )
+            tax = (
+                CostEstimate(Money(target.tax_price, currency_code), CostEstimateStatus.ESTIMATED, "eBay Browse estimate")
+                if target.tax_price is not None
+                else CostEstimate(None, CostEstimateStatus.UNKNOWN)
+            )
+            listing_facts = ListingFacts(
+                item_id=target.item_id,
+                title=target.title,
+                asking_price=target_price,
+                shipping=shipping,
+                tax=tax,
+                availability=availability,
+                availability_checked_at=datetime.now(timezone.utc),
+            )
             target_assessment = assessment_by_id.get(target.item_id)
-            condition_warnings = tuple(
-                ConditionWarning(warning, "market_intelligence")
-                for warning in (target_assessment.condition.warnings if target_assessment else ())
-            )
-            agent = ToolCallingNegotiationAgent(
-                listing=target_listing,
-                comparable_listings=comparables,
-                target_price=target_item_price,
-                budget_ceiling=item_offer_ceiling,
-                budget_state=BudgetState(
-                    user_total_budget=Money(payload.budget, currency_code),
-                    known_shipping=Money(target_listing.shipping, currency_code),
-                    estimated_tax=Money(estimated_tax, currency_code) if target.tax_price is not None else None,
+            context = NegotiationContext(
+                listing=listing_facts,
+                target_total=target_total,
+                approved_actions=frozenset(
+                    {
+                        AuthorizedAction.SEND_SIMULATED_OFFERS,
+                        AuthorizedAction.ACCEPT_COUNTER_BELOW_TARGET,
+                    }
                 ),
-                listing_availability=availability,
-                condition_warnings=condition_warnings,
-                offer_api=MockOfferApi(
-                    target_listing,
-                    MockSellerModel(reservation_price=round(target_listing.price * 0.85, 2)),
-                    currency=currency_code,
-                    eligible="BEST_OFFER" in target.buying_options,
+                market_distribution=_market_distribution(report, currency_code),
+                market_target_total=(
+                    Money(report.market_summary.first_quartile, currency_code)
+                    if report.market_summary is not None
+                    else None
                 ),
-                max_offers=5,
+                market_evidence=tuple(report.comparable_listing_ids),
+                condition_warnings=tuple(
+                    target_assessment.condition.warnings if target_assessment else ()
+                ),
+                observed_facts=(
+                    f"item_id:{target.item_id}",
+                    f"asking_price:{target.item_price} {currency_code}",
+                    f"availability:{target.availability}",
+                ),
+                seller_claims=tuple(
+                    value for value in (
+                        f"title:{target.title}" if target.title else None,
+                        f"condition:{target.condition}" if target.condition else None,
+                    ) if value
+                ),
             )
+            offer_api = MockOfferApi(
+                target_listing,
+                MockSellerModel(reservation_price=round(target_listing.price * 0.85, 2)),
+                currency=currency_code,
+                eligible=True,
+            )
+            search_service, _ = _services()
+            availability_check = _create_availability_checker(search_service, postal_code)
+            engine = _create_negotiation_engine(context, offer_api, availability_check)
             negotiation_id = uuid4().hex
             run = NegotiationRun(
                 negotiation_id=negotiation_id,
                 search_id=payload.search_id,
                 item_id=target.item_id,
-                budget_total=round(payload.budget, 2),
-                tax_estimate_missing=target.tax_price is None,
-                agent=agent,
+                engine=engine,
             )
             _negotiations[negotiation_id] = run
             _active_negotiation_by_search[payload.search_id] = negotiation_id
 
-        background_tasks.add_task(_run_agent, negotiation_id, "start")
+        background_tasks.add_task(_run_engine, negotiation_id)
         return run.response()
 
     @app.get("/api/negotiations/{negotiation_id}")
@@ -487,83 +556,6 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Negotiation not found")
         return run.response()
 
-    @app.post("/api/negotiations/{negotiation_id}/continue")
-    def continue_negotiation(negotiation_id: str, background_tasks: BackgroundTasks) -> dict[str, object]:
-        with _session_lock:
-            run = _negotiations.get(negotiation_id)
-            if run is None:
-                raise HTTPException(status_code=404, detail="Negotiation not found")
-            if run.status != "active" or run.agent.state != NegotiationState.OFFER_SENT:
-                raise HTTPException(status_code=409, detail="Negotiation is not ready to continue")
-            if run.agent.offers_sent >= run.agent.max_offers:
-                run.status = "declined"
-                run.message = "The five buyer-offer limit has been reached."
-                _active_negotiation_by_search.pop(run.search_id, None)
-                return run.response()
-            run.status = "running"
-        background_tasks.add_task(_run_agent, negotiation_id, "continue")
-        return run.response()
-
-    @app.post("/api/negotiations/{negotiation_id}/respond")
-    def respond_to_negotiation(
-        negotiation_id: str,
-        payload: NegotiationMessagePayload,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, object]:
-        with _session_lock:
-            run = _negotiations.get(negotiation_id)
-            if run is None:
-                raise HTTPException(status_code=404, detail="Negotiation not found")
-            if run.status != "awaiting_user" or run.agent.state != NegotiationState.USER_INPUT_REQUIRED:
-                raise HTTPException(status_code=409, detail="Negotiation is not waiting for user input")
-            run.status = "running"
-        background_tasks.add_task(_run_agent, negotiation_id, "respond", payload.message)
-        return run.response()
-
-    @app.post("/api/negotiations/{negotiation_id}/budget")
-    def change_negotiation_budget(
-        negotiation_id: str,
-        payload: NegotiationBudgetPayload,
-        background_tasks: BackgroundTasks,
-    ) -> dict[str, object]:
-        if not payload.confirmed:
-            raise HTTPException(status_code=400, detail="Confirm the revised total budget before applying it")
-        with _session_lock:
-            run = _negotiations.get(negotiation_id)
-            if run is None:
-                raise HTTPException(status_code=404, detail="Negotiation not found")
-            if run.status != "awaiting_user" or run.agent.state != NegotiationState.USER_INPUT_REQUIRED:
-                raise HTTPException(status_code=409, detail="Budget can be changed only while the agent is waiting for user input")
-            try:
-                # Validate before queueing so the UI receives an immediate useful error.
-                current_budget = run.agent.budget_state.user_total_budget
-                shipping_tax_total = current_budget.amount - run.agent.budget_ceiling
-                if payload.budget <= float(shipping_tax_total):
-                    raise ValueError("The new budget must leave a positive amount for the item after known shipping and tax estimates")
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            run.status = "running"
-        background_tasks.add_task(_run_agent, negotiation_id, "budget-change", f"{payload.budget:.2f}")
-        return run.response()
-
-    @app.post("/api/negotiations/{negotiation_id}/accept-counter")
-    def accept_simulated_counter(negotiation_id: str) -> dict[str, object]:
-        with _session_lock:
-            run = _negotiations.get(negotiation_id)
-            if run is None:
-                raise HTTPException(status_code=404, detail="Negotiation not found")
-            if run.status != "active" or not run.response()["can_accept_counter"]:
-                raise HTTPException(status_code=409, detail="No simulated counteroffer is ready to accept")
-            run.agent.approve_counter_acceptance()
-            result = run.agent.execute_tool("accept_counteroffer", {}, source="user")
-            if not result.get("ok"):
-                raise HTTPException(status_code=409, detail=str(result.get("error", "Counteroffer cannot be accepted")))
-            run.agent.execute_tool("close_deal", {})
-            run.status = "completed"
-            run.message = "The counteroffer was accepted in the seller-model simulation. No purchase was made."
-            _active_negotiation_by_search.pop(run.search_id, None)
-        return run.response()
-
     @app.post("/api/negotiations/{negotiation_id}/stop")
     def stop_negotiation(negotiation_id: str) -> dict[str, object]:
         with _session_lock:
@@ -571,11 +563,14 @@ def create_app() -> FastAPI:
             if run is None:
                 raise HTTPException(status_code=404, detail="Negotiation not found")
             if run.status == "running":
-                raise HTTPException(status_code=409, detail="Wait for the current seller-model step to finish")
-            run.agent.execute_tool("end_negotiation", {"reason": "User stopped the seller-model simulation."}, source="user")
-            run.status = "stopped"
-            run.message = "You stopped the seller-model simulation. No purchase was made."
-            _active_negotiation_by_search.pop(run.search_id, None)
+                run.engine.request_stop()
+                run.message = "Stopping the local simulation after the current seller response."
+                return run.response()
+            if run.status == "awaiting_user":
+                run.engine.request_stop()
+                run.status = "stopped"
+                run.message = "You stopped the local simulation. No purchase was made."
+                _active_negotiation_by_search.pop(run.search_id, None)
         return run.response()
 
     return app

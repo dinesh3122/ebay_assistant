@@ -2,7 +2,7 @@
 
 ## Product
 
-An agentic eBay clothing assistant that initially focuses on jackets, finds visually or textually similar clothing, compares prices with the market, flags possible damage, and negotiates eligible listings within the user's budget.
+An eBay clothing assistant that initially focuses on jackets, finds visually or textually similar clothing, compares prices with the market, flags possible damage, and simulates bounded negotiations for eligible listings.
 
 ## User and problem
 
@@ -17,9 +17,8 @@ Required:
 - An image or text description
 - Size
 
-Optional:
+Optional search refinements:
 
-- Maximum budget
 - Garment type
 - Brand
 - Color
@@ -31,7 +30,7 @@ Optional:
 
 There is no deadline input in the current product scope.
 
-Budget is optional for searching and analysis, but required after the user clicks `Start negotiation` and before any offer can be sent. The budget is the maximum estimated total cost: item price plus shipping plus tax. A postal code is required so shipping and tax estimates can be requested.
+A target total is required after the user clicks `Start negotiation` and before any simulated offer can be sent. It includes the item price plus known shipping and tax estimates and is the only financial limit. If shipping or tax is unknown, the agent must not assume it is zero; it pauses when it cannot verify the total against the target. A postal code is required so shipping and tax estimates can be requested.
 
 ## Core experience
 
@@ -47,14 +46,14 @@ Budget is optional for searching and analysis, but required after the user click
 10. An LLM judge reads listing descriptions and images for potential clothing damage.
 11. Listings with possible damage receive a prominent warning and ask the user whether they want to review the item.
 12. Listings receive a recommendation score. The initial deal concept favors a low price z-score and penalizes condition issues.
-13. The user can click `Start negotiation` for one listing and provide a budget.
-14. Clicking `Start negotiation` authorizes the agent to send offers up to the initial total-cost budget provided by the user.
+13. The user can click `Start negotiation` for one listing and provide one all-in target total.
+14. Confirmation authorizes only the local seller-model simulation. The agent sends offers below the target and automatically accepts a simulated seller counter only when its all-in total is strictly below the target.
 15. A negotiation can contain up to five buyer offers, with seller counters supported after each offer.
 16. The user can open a negotiation transcript and see the current negotiation status directly on the listing.
 
 ## The “wow” moment
 
-The user supplies an image and budget, and the agent finds a promising clothing item and negotiates it down significantly without requiring the user to browse listings or exchange messages manually.
+The user supplies an image and target total, and the agent finds a promising clothing item and simulates an automatic negotiation without requiring the user to browse listings or exchange messages manually.
 
 ## Dashboard experience
 
@@ -72,7 +71,7 @@ Attention states include:
 - Seller counteroffer received
 - Seller asks a question
 - Potential damage detected
-- Offer is near the budget ceiling
+- A cost estimate is unavailable and the agent needs the user to resolve it
 - Fifth buyer offer reached
 - Listing is no longer available
 
@@ -99,15 +98,17 @@ Seller rating and authenticity risk are out of scope for the initial scoring mod
 
 - Only Buy It Now and Make Offer listings are supported initially.
 - Bidding is deferred.
-- The agent may send offers automatically when they remain within the user's approved budget.
+- The agent may send simulated offers automatically, each strictly below the user's all-in target and the current seller price.
+- The local seller model's counter is accepted automatically only when its verifiable all-in total is strictly below the target; equality is not enough.
+- Starting the simulation does not call eBay offer or acceptance APIs and does not authorize a purchase or charge.
+- The agent continues automatically after each seller response when a permitted offer remains.
 - There is no minimum discount requirement.
 - A maximum of five buyer offers is supported.
 - Seller counters are tracked and handled within the negotiation state.
 - Only one listing may be negotiated at a time for a single search.
 - Parallel negotiations are not supported because an accepted eBay offer may trigger a purchase.
 - The user must receive a clear warning before beginning a negotiation.
-- The application must never exceed the user's approved budget.
-- Any action that could create a charge or purchase commitment requires explicit user approval.
+- The application must never exceed the user's approved target. Any future live action that could create a charge or purchase commitment requires separate explicit user approval.
 - Before every offer, the system re-fetches or validates listing availability.
 
 ## Success criteria
@@ -117,8 +118,8 @@ Seller rating and authenticity risk are out of scope for the initial scoring mod
 - Results show total price including shipping and estimated tax.
 - Users can distinguish strong matches, weak matches, potential damage, and unavailable listings.
 - Market statistics are understandable and based on comparable active listings from the same search.
-- The agent can complete a bounded negotiation without exceeding the user's budget.
-- The user always understands the current negotiation state and any action requiring attention.
+- The agent can complete a bounded local negotiation without making an offer at or above the target or current seller price.
+- The user sees negotiation progress by default and can expand the decision trace and offer history.
 - No purchase-related action occurs without the required user approval.
 
 ## Deliberately deferred

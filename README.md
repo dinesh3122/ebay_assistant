@@ -1,51 +1,39 @@
-# Tool-Calling eBay Negotiation Agent
+# eBay Clothing Search and Negotiation Prototype
 
-This is a prototype of a buyer-side eBay jacket search and negotiation agent.
-The initial product uses direct eBay US APIs, SQLite, FastAPI, and React.
-Market Intelligence uses Browse active listings. The selected market-data
-source remains visible to callers.
+This project pairs direct eBay Browse search with a React dashboard and a
+local, deterministic negotiation simulation. The active FastAPI/UI flow uses
+the local `MockOfferApi` and seller model; it does not send live eBay offers,
+acceptances, purchases, or charges.
 
-## Setup
+Negotiation uses one all-in target total. Buyer offers stay strictly below the
+target and the current seller price. The mock automatically accepts a seller
+counter only when its known total is strictly below the target. Unknown
+shipping or tax is kept unknown and can pause the simulation. The progress bar
+is visible by default; offer history and decision details are expandable.
 
-From the repository root:
+## Run locally
+
+From the directory containing the `ebay_negotiation_agent` package:
 
 ```bash
-pip install -r requirements.txt
+pip install -r ebay_negotiation_agent/requirements.txt
 cp ebay_negotiation_agent/.env.example .env
+uvicorn ebay_negotiation_agent.api:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Set `OPENAI_API_KEY` in `.env`. The default model is `gpt-4o-mini`.
-
-## Run
-
-Use the interactive seller:
+In a second terminal, from the same parent directory:
 
 ```bash
-python3 -m ebay_negotiation_agent.demo --seller human
+cd ebay_negotiation_agent/frontend
+npm install
+npm run dev
 ```
 
-Use the scripted seller for repeatable behavior:
+Vite forwards `/api` and `/health` requests to the local backend on port 8000.
+See [frontend/README.md](frontend/README.md) for the dashboard details and
+[`notes for ai/NEGOTIATION_AGENT_PLAN.md`](notes%20for%20ai/NEGOTIATION_AGENT_PLAN.md)
+for the phase plan and current status.
 
-```bash
-python3 -m ebay_negotiation_agent.demo --seller mock
-```
-
-The agent does not automatically reject a seller counteroffer above the
-buyer's ceiling. It stores the counteroffer as an active negotiation signal and
-can continue sending lower offers within the ceiling. It cannot accept a price
-above the ceiling unless the user explicitly increases the ceiling.
-
-Seller-message classification is performed by a separate structured LLM judge
-through the `extract_seller_signals` tool. It returns firmness, urgency,
-willingness to negotiate, condition claims, constraints, potential bluff, and
-confidence. The negotiation planner uses those signals as evidence; hard
-budget and state rules remain deterministic.
-
-## Tool groups
-
-Read tools retrieve state, market statistics, deal assessments, history, and
-seller signals. Action tools send offers, accept eligible counters, ask the
-user for input, record strategy notes, and close the simulation.
-
-See `notes for ai/` for the project brief, architecture, decisions, roadmap,
-and data contracts.
+The older tool-calling agent in `negotiate/agent.py` and `demo.py` is retained
+as a prototype reference; it is not used by the active HTTP/UI negotiation
+path.

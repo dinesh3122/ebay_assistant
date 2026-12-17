@@ -47,7 +47,7 @@ FastAPI is the backend HTTP boundary and backend-for-frontend. It should:
 
 ### React
 
-React is the presentation layer. It owns UI state and interaction state, but not eBay API calls, market calculations, budget rules, or negotiation policy.
+React is the presentation layer. It owns UI state and interaction state, but not eBay API calls, market calculations, target checks, or negotiation policy.
 
 ## Auth service
 
@@ -122,19 +122,20 @@ Market analysis requires at least 32 comparable items. If fewer are available, S
 
 ## Negotiate service
 
-Negotiate is the agentic negotiation service. It uses Market Intelligence and Transaction as tools or internal interfaces.
+Negotiate owns typed negotiation state, deterministic policy, and market-informed offer strategy. The active FastAPI route runs against the local `MockOfferApi` and seller model.
 
 Responsibilities:
 
-- Read listing and market evidence.
-- Call OpenAI to develop and execute an offer strategy.
-- Interpret seller responses and counters.
-- Track negotiation state and the five-buyer-offer limit.
+- Read listing and Market Intelligence evidence.
+- Decide Continue, Ask user, Accept, or Stop with deterministic policy.
+- Select an offer only inside the policy-approved range, using market evidence and seller concession history.
+- Interpret seller responses and counters; keep seller claims distinct from observed facts.
+- Track one target total, negotiation state, and the five-buyer-offer limit.
 - Enforce the one-active-negotiation rule.
 - Request user attention when required.
 - Preserve the transcript and audit trail.
 
-Deterministic policy code—not the model—enforces budget, approval, offer-count, availability, and transaction permissions.
+Deterministic policy—not an LLM—controls actions, target checks, offer count, availability, and approvals. An optional future LLM may interpret seller messages or draft wording only after policy has chosen the action and allowed range; its output must be validated before use. The local mock accepts a seller counter only when the verifiable all-in total is strictly below the user's target. It cannot make a purchase.
 
 ## Transaction service
 
@@ -147,7 +148,7 @@ Responsibilities:
 - Accept, decline, or counter offers when the authorized eBay API supports it.
 - Make purchases only after explicit user approval.
 - Check listing availability before side-effecting actions.
-- Enforce authorization, budget, idempotency, and safety checks.
+- Enforce authorization, target, idempotency, and safety checks.
 - Record every attempted and completed action.
 
 Transaction accepts typed commands, never free-form model instructions.
@@ -190,9 +191,9 @@ SQLite is the initial database. Service ownership is logical within one database
 ## OpenAI ownership
 
 - Market Intelligence calls OpenAI for condition review and structured listing interpretation.
-- Negotiate calls OpenAI for agentic negotiation planning and seller-message interpretation.
+- Negotiation may call OpenAI for seller-message interpretation and explanation only after deterministic policy has selected the permitted action and price range. Model output cannot authorize or execute an offer or acceptance. This capability remains a later plan phase.
 - Search should remain deterministic after input interpretation and should not use an agent to select or execute transactions.
 
 ## Existing prototype alignment
 
-The current Python package already contains negotiation state, market calculations, budget guardrails, seller adapters, and tool-calling logic. These components should be refactored behind the service boundaries rather than duplicated.
+The active HTTP negotiation path uses `negotiate/state.py`, `negotiate/policy.py`, `negotiate/strategy.py`, and `negotiate/engine.py`. The older tool-calling agent remains a prototype and is not used by the active API flow. See `notes for ai/NEGOTIATION_AGENT_PLAN.md` for rebuild phases and status.

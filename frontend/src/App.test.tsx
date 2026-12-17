@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -53,34 +53,30 @@ function negotiationResponse(overrides: Record<string, unknown> = {}) {
     negotiation_id: "negotiation-1",
     search_id: "search-1",
     listing_id: "listing-1",
-    status: "awaiting_user",
-    state: "user_input_required",
-    message: "Choose how to proceed.",
+    status: "completed",
+    state: "accept",
+    message: "The seller's all-in counter is strictly below target.",
     error: null,
-    budget_total: 150,
-    item_offer_ceiling: 135,
+    target_total: 100,
+    currency: "USD",
+    shipping_estimate_missing: false,
     tax_estimate_missing: false,
-    offers_sent: 1,
+    offers_sent: 2,
     max_offers: 5,
-    offers_remaining: 4,
-    budget_remaining: 25,
-    decision_action: "ask_user",
-    decision_reason_code: "counter_requires_user_choice",
-    decision_rationale: "The seller's counter is within the target. Choose whether to accept it or make one lower offer.",
-    permitted_offer_range: null,
+    offers_remaining: 3,
+    decision_action: "accept",
+    decision_reason_code: "seller_counter_under_target",
+    decision_rationale: "The seller's all-in counter is strictly below target.",
     decision_evidence: ["seller-offer-1"],
-    latest_buyer_offer: { price: 100, estimated_total: 115, currency: "USD", status: "COUNTERED" },
-    market_evidence: marketSummary,
+    latest_buyer_offer: { price: 60, estimated_total: 75, currency: "USD" },
+    market_evidence: { sample_size: 40, median_price: 90, first_quartile: 80, third_quartile: 120, standard_deviation: 20, confidence: 0.9, source: "ACTIVE_LISTINGS", currency: "USD" },
     offer_history: [
-      { offer_id: "buyer-offer-1", actor: "buyer", price: 100, estimated_total: 115, currency: "USD", message: "Opening offer", created_at: "2026-12-14T10:00:00+00:00", status: "COUNTERED" },
-      { offer_id: "seller-offer-1", actor: "seller", price: 120, estimated_total: 135, currency: "USD", message: "I can do $120", created_at: "2026-12-14T10:01:00+00:00", status: "PENDING" },
+      { offer_id: "buyer-offer-1", actor: "buyer", price: 60, estimated_total: 75, currency: "USD", message: "Opening offer", created_at: "2026-12-14T10:00:00+00:00", status: "COUNTERED" },
+      { offer_id: "seller-offer-1", actor: "seller", price: 69, estimated_total: 84, currency: "USD", message: "I can do $69", created_at: "2026-12-14T10:01:00+00:00", status: "ACCEPTED" },
     ],
-    can_continue: false,
-    can_accept_counter: true,
-    can_continue_after_counter: true,
-    can_continue_after_no_progress: false,
-    can_change_budget: true,
-    transcript: [],
+    trace: [
+      { actor: "policy", event_type: "accept", message: "seller_counter_under_target: accepted below target", created_at: "2026-12-14T10:01:00+00:00", evidence: ["seller-offer-1"] },
+    ],
     ...overrides,
   };
 }
@@ -94,11 +90,8 @@ function installFetch(searchPayload = searchResponse(), negotiationPayload?: Rec
     if (url === "/api/negotiations" && init?.method === "POST") {
       return new Response(JSON.stringify(negotiationPayload ?? negotiationResponse()), { status: 200, headers: { "Content-Type": "application/json" } });
     }
-    if (url.endsWith("/budget")) {
-      return new Response(JSON.stringify(negotiationPayload ?? negotiationResponse({ status: "running" })), { status: 200, headers: { "Content-Type": "application/json" } });
-    }
-    if (url.endsWith("/respond")) {
-      return new Response(JSON.stringify(negotiationPayload ?? negotiationResponse({ status: "active" })), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url.endsWith("/stop")) {
+      return new Response(JSON.stringify(negotiationResponse({ status: "stopped", message: "You stopped the local simulation." })), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     return new Response(new Blob(["reference image"], { type: "image/png" }), { status: 200 });
   });
@@ -151,50 +144,76 @@ describe("search dashboard", () => {
     expect(screen.getByText("You removed the unavailable listings from these results.")).toBeTruthy();
   });
 
-  it("shows negotiation status, offer history, and reason-specific actions", async () => {
+  it("starts with a single target and keeps decision details and history collapsed", async () => {
     const fetchMock = installFetch();
     const user = await submitSearch();
     await user.click(await screen.findByRole("button", { name: /Start negotiation/i }));
-    await user.type(screen.getByLabelText("Target total price"), "120");
-    await user.type(screen.getByLabelText("Maximum total price"), "150");
-    await user.click(screen.getByLabelText(/I confirm both price limits/i));
+    await user.type(screen.getByLabelText("Target total (item + shipping + tax)"), "100");
+    await user.click(screen.getByLabelText(/I confirm this target/i));
     await user.click(screen.getByRole("button", { name: /Confirm & start/i }));
 
-    expect(await screen.findByText("Agent decision", { exact: true })).toBeTruthy();
-    expect(screen.getByText(/seller's counter is within the target/i)).toBeTruthy();
-    expect(screen.getByText("Latest seller counter: $120.00 (estimated total $135.00).")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Continue with a lower offer" })).toBeTruthy();
+    expect(await screen.findByRole("progressbar", { name: "Negotiation offer progress" })).toBeTruthy();
+    const decisionDetails = screen.getByText("Agent decision details");
     const historySummary = screen.getByText("Offer history (2)");
+    expect(decisionDetails.closest("details")?.open).toBe(false);
+    expect(historySummary.closest("details")?.open).toBe(false);
+
+    const requestCall = fetchMock.mock.calls.find(([url, init]) => String(url) === "/api/negotiations" && init?.method === "POST");
+    expect(JSON.parse(String(requestCall?.[1]?.body))).toEqual({
+      search_id: "search-1",
+      listing_id: "listing-1",
+      target_total: 100,
+      confirmed: true,
+    });
+
+    await user.click(decisionDetails);
+    expect(decisionDetails.closest("details")?.open).toBe(true);
+    expect(screen.getAllByText(/strictly below target/i)).toHaveLength(2);
     fireEvent.click(historySummary);
     expect(historySummary.closest("details")?.open).toBe(true);
     expect(await screen.findByText(/Your offer/)).toBeTruthy();
     expect(screen.getByText(/Seller counter/)).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Continue with a lower offer" }));
-    await waitFor(() => {
-      const respondCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/respond"));
-      expect(JSON.parse(String(respondCall?.[1]?.body))).toEqual({ message: "continue_after_counter" });
-    });
   });
 
-  it("requires the user to submit a confirmed total-budget change", async () => {
-    installFetch();
+  it("lets the user stop a running local simulation", async () => {
+    const fetchMock = installFetch(searchResponse(), negotiationResponse({ status: "running", state: "continue", message: "Negotiating." }));
     const user = await submitSearch();
     await user.click(await screen.findByRole("button", { name: /Start negotiation/i }));
-    await user.type(screen.getByLabelText("Target total price"), "120");
-    await user.type(screen.getByLabelText("Maximum total price"), "150");
-    await user.click(screen.getByLabelText(/I confirm both price limits/i));
+    await user.type(screen.getByLabelText("Target total (item + shipping + tax)"), "100");
+    await user.click(screen.getByLabelText(/I confirm this target/i));
     await user.click(screen.getByRole("button", { name: /Confirm & start/i }));
 
-    await user.click(await screen.findByRole("button", { name: "Change budget" }));
-    const budgetInput = screen.getByLabelText("New maximum total budget");
-    await user.clear(budgetInput);
-    await user.type(budgetInput, "200");
-    await user.click(screen.getByRole("button", { name: "Confirm budget" }));
+    await user.click(await screen.findByRole("button", { name: "Stop simulation" }));
 
-    await waitFor(() => {
-      const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/budget"));
-      expect(JSON.parse(String(call?.[1]?.body))).toEqual({ budget: 200, confirmed: true });
+    const stopCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/stop"));
+    expect(stopCall?.[0]).toBe("/api/negotiations/negotiation-1/stop");
+    expect(await screen.findByText(/Seller-model negotiation · stopped/)).toBeTruthy();
+  });
+
+  it("explains a cost-related pause without opening the decision trace", async () => {
+    const paused = negotiationResponse({
+      status: "awaiting_user",
+      state: "ask_user",
+      message: "Shipping or tax is unknown, so a safe item-price offer cannot be calculated.",
+      shipping_estimate_missing: true,
+      tax_estimate_missing: true,
+      offers_sent: 0,
+      offers_remaining: 5,
+      offer_history: [],
+      trace: [],
     });
+    const user = userEvent.setup();
+    installFetch(searchResponse(), paused);
+    await submitSearch(user);
+    await user.click(await screen.findByRole("button", { name: /Start negotiation/i }));
+    await user.type(screen.getByLabelText("Target total (item + shipping + tax)"), "100");
+    await user.click(screen.getByLabelText(/I confirm this target/i));
+    await user.click(screen.getByRole("button", { name: /Confirm & start/i }));
+
+    const pauseNotice = await screen.findByRole("alert");
+    expect(pauseNotice.textContent).toContain("Shipping or tax is unknown");
+    expect(screen.getByText("Agent decision details").closest("details")?.open).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Stop simulation" }));
+    expect(await screen.findByText(/Seller-model negotiation · stopped/)).toBeTruthy();
   });
 });

@@ -17,12 +17,14 @@
 - Phase 0A caches application tokens in memory and uses safe typed errors for authentication failures.
 - Size is required when a search is submitted.
 - Postal code is required when a search is submitted so shipping and tax estimates can be requested.
-- The initial budget is the maximum estimated total cost: item price plus shipping plus tax.
-- Budget is required only when the user starts negotiation.
+- Negotiation uses one user-entered target total, including known item price, shipping, and tax estimates. There is no separate maximum-price input.
+- The target is the hard financial limit for the local simulation. Buyer offers must stay strictly below the target and the current seller price.
+- The local seller-model counter is accepted automatically only when its verifiable all-in total is strictly below the target; a counter equal to the target is not accepted.
+- Unknown shipping or tax remains unknown. If the agent cannot verify an action's all-in total against the target, it pauses rather than treating the missing amount as zero.
 - Initial listing types: Buy It Now and Make Offer.
 - One active negotiation per search.
 - Maximum of five buyer offers.
-- Starting negotiation authorizes automatic offers up to the user's initial total-cost budget; it does not authorize a purchase or other charge-producing action.
+- Starting negotiation authorizes only the local simulated offer loop and simulated acceptance below target. It does not call live eBay offer or acceptance APIs and does not authorize a purchase or charge.
 - The existing seller model is sufficient for negotiation evaluation; an LLM seller simulator is not needed.
 - The seller model should mirror the eBay offer/counter/accept/reject state and response shapes closely enough that the Transaction service can later swap in the real eBay adapter.
 - The API should accept any eBay category; initial automated tests will focus on jackets.

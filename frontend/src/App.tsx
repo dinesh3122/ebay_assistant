@@ -69,17 +69,18 @@ type NegotiationEventView = {
   actor: string;
   event_type: string;
   message: string;
-  price: number | null;
+  created_at: string | null;
+  evidence: string[];
 };
 
 type NegotiationOfferView = {
   offer_id: string;
   actor: "buyer" | "seller";
   price: number;
-  estimated_total: number;
+  estimated_total: number | null;
   currency: string;
   message: string | null;
-  created_at: string;
+  created_at: string | null;
   status: string;
 };
 
@@ -87,39 +88,34 @@ type NegotiationView = {
   negotiation_id: string;
   search_id: string;
   listing_id: string;
-  status: "running" | "active" | "awaiting_user" | "completed" | "declined" | "stopped" | "error";
+  status: "running" | "awaiting_user" | "completed" | "stopped" | "error";
   state: string;
   message: string;
   error: string | null;
-  budget_total: number;
   target_total: number;
-  item_offer_ceiling: number;
+  currency: string;
+  shipping_estimate_missing: boolean;
   tax_estimate_missing: boolean;
   offers_sent: number;
   max_offers: number;
   offers_remaining: number;
-  budget_remaining: number;
   decision_action: string;
   decision_reason_code: string;
   decision_rationale: string;
-  permitted_offer_range: { minimum: number; maximum: number; currency: string } | null;
   decision_evidence: string[];
-  latest_buyer_offer: { price: number; estimated_total: number; currency: string; status: string } | null;
-  offer_strategy: {
-    recommended_item_price: number;
-    recommended_total_price: number;
-    market_summary: MarketSummary;
-    adjustment_step: number;
-    revision_reason: string;
+  latest_buyer_offer: { price: number; estimated_total: number | null; currency: string } | null;
+  market_evidence: {
+    sample_size: number;
+    median_price: number;
+    first_quartile: number;
+    third_quartile: number;
+    standard_deviation: number;
+    confidence: number;
+    source: string;
+    currency: string;
   } | null;
-  market_evidence: MarketSummary | null;
   offer_history: NegotiationOfferView[];
-  can_continue: boolean;
-  can_accept_counter: boolean;
-  can_continue_after_counter: boolean;
-  can_continue_after_no_progress: boolean;
-  can_change_budget: boolean;
-  transcript: NegotiationEventView[];
+  trace: NegotiationEventView[];
 };
 
 const currency = (amount: string | number | null | undefined, code = "USD") => {
@@ -209,27 +205,24 @@ function App() {
   const [searchError, setSearchError] = useState("");
   const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set());
   const [negotiationListing, setNegotiationListing] = useState<SearchListingView | null>(null);
-  const [budgetDraft, setBudgetDraft] = useState("");
   const [targetDraft, setTargetDraft] = useState("");
-  const [budgetConfirmed, setBudgetConfirmed] = useState(false);
+  const [targetConfirmed, setTargetConfirmed] = useState(false);
   const [negotiationBusy, setNegotiationBusy] = useState(false);
   const [negotiationError, setNegotiationError] = useState("");
   const [activeNegotiations, setActiveNegotiations] = useState<Record<string, NegotiationView>>({});
 
   const openNegotiation = (listing: SearchListingView) => {
     setNegotiationListing(listing);
-    setBudgetDraft("");
     setTargetDraft("");
-    setBudgetConfirmed(false);
+    setTargetConfirmed(false);
     setNegotiationError("");
   };
 
   const confirmNegotiation = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!negotiationListing || !budgetConfirmed || !searchId) return;
-    const budget = Number(budgetDraft);
+    if (!negotiationListing || !targetConfirmed || !searchId) return;
     const targetPrice = Number(targetDraft);
-    if (!Number.isFinite(budget) || budget <= 0 || !Number.isFinite(targetPrice) || targetPrice <= 0) return;
+    if (!Number.isFinite(targetPrice) || targetPrice <= 0) return;
     setNegotiationBusy(true);
     setNegotiationError("");
     try {
@@ -239,7 +232,6 @@ function App() {
         body: JSON.stringify({
           search_id: searchId,
           listing_id: negotiationListing.id,
-          budget,
           target_total: targetPrice,
           confirmed: true,
         }),
@@ -259,21 +251,13 @@ function App() {
     }
   };
 
-  const runNegotiationAction = async (
-    listingId: string,
-    action: "continue" | "accept-counter" | "stop" | "respond" | "budget",
-    message?: string,
-  ) => {
+  const stopNegotiation = async (listingId: string) => {
     const current = activeNegotiations[listingId];
     if (!current) return;
     setActiveNegotiations((items) => ({ ...items, [listingId]: { ...items[listingId], status: "running" } }));
     try {
-      const body = action === "budget"
-        ? JSON.stringify({ budget: Number(message), confirmed: true })
-        : message ? JSON.stringify({ message }) : undefined;
-      const response = await fetch(`/api/negotiations/${current.negotiation_id}/${action}`, {
+      const response = await fetch(`/api/negotiations/${current.negotiation_id}/stop`, {
         method: "POST",
-        ...(body ? { headers: { "Content-Type": "application/json" }, body } : {}),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -453,7 +437,7 @@ function App() {
               });
             }}
             activeNegotiations={activeNegotiations}
-            onNegotiationAction={runNegotiationAction}
+            onStopNegotiation={stopNegotiation}
             onToggleLike={(id) => setLikedIds((current) => {
               const next = new Set(current);
               if (next.has(id)) next.delete(id);
@@ -472,12 +456,10 @@ function App() {
       {negotiationListing && (
         <NegotiationNotice
           listing={negotiationListing}
-          budget={budgetDraft}
           targetPrice={targetDraft}
-          confirmed={budgetConfirmed}
-          onBudgetChange={setBudgetDraft}
+          confirmed={targetConfirmed}
           onTargetPriceChange={setTargetDraft}
-          onConfirmedChange={setBudgetConfirmed}
+          onConfirmedChange={setTargetConfirmed}
           onSubmit={confirmNegotiation}
           busy={negotiationBusy}
           error={negotiationError}
@@ -637,13 +619,13 @@ type ResultsPageProps = {
   likedIds: Set<string>;
   onDismissListing: (id: string) => void;
   activeNegotiations: Record<string, NegotiationView>;
-  onNegotiationAction: (listingId: string, action: "continue" | "accept-counter" | "stop" | "respond" | "budget", message?: string) => void;
+  onStopNegotiation: (listingId: string) => void;
   onToggleLike: (id: string) => void;
   onStartNegotiation: (listing: SearchListingView) => void;
   onBack: () => void;
 };
 
-function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing, marketSummary, searchQuery, searchedBy, likedIds, onDismissListing, activeNegotiations, onNegotiationAction, onToggleLike, onStartNegotiation, onBack }: ResultsPageProps) {
+function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing, marketSummary, searchQuery, searchedBy, likedIds, onDismissListing, activeNegotiations, onStopNegotiation, onToggleLike, onStartNegotiation, onBack }: ResultsPageProps) {
   const [filter, setFilter] = useState<"all" | "liked" | "strong" | "deals">("all");
   const [sort, setSort] = useState<"match" | "deal" | "price_low" | "price_high">("match");
   const eligibleListings = results.filter((item) => (item.match_score ?? 0) >= MATCH_SCORE_FLOOR);
@@ -667,7 +649,7 @@ function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing,
   const priceHistogram = buildPriceHistogram(eligibleListings);
   const largestBin = Math.max(...priceHistogram.map((band) => band.count), 1);
   const activeNegotiationExists = Object.values(activeNegotiations).some((run) =>
-    ["running", "active", "awaiting_user"].includes(run.status),
+    ["running", "awaiting_user"].includes(run.status),
   );
 
   return (
@@ -763,7 +745,7 @@ function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing,
             anotherNegotiationActive={activeNegotiationExists && !activeNegotiations[listing.id]}
             onToggleLike={() => onToggleLike(listing.id)}
             onStartNegotiation={() => onStartNegotiation(listing)}
-            onNegotiationAction={(action, message) => onNegotiationAction(listing.id, action, message)}
+            onStopNegotiation={() => onStopNegotiation(listing.id)}
           />
         ))}
       </div>
@@ -789,7 +771,7 @@ function ListingCard({
   anotherNegotiationActive,
   onToggleLike,
   onStartNegotiation,
-  onNegotiationAction,
+  onStopNegotiation,
 }: {
   listing: SearchListingView;
   index: number;
@@ -799,18 +781,15 @@ function ListingCard({
   anotherNegotiationActive: boolean;
   onToggleLike: () => void;
   onStartNegotiation: () => void;
-  onNegotiationAction: (action: "continue" | "accept-counter" | "stop" | "respond" | "budget", message?: string) => void;
+  onStopNegotiation: () => void;
 }) {
   const [imageFailed, setImageFailed] = useState(false);
-  const [userGuidance, setUserGuidance] = useState("");
-  const [budgetDraft, setBudgetDraft] = useState("");
-  const [showBudgetForm, setShowBudgetForm] = useState(false);
   const matchScore = Math.round(listing.match_score ?? 0);
   const dealScore = listing.recommendation_score ?? 0;
   const image = listing.image_url && !imageFailed ? listing.image_url : null;
   const unavailable = ["UNKNOWN", "UNAVAILABLE", "OUT_OF_STOCK", "TEMPORARILY_OUT_OF_STOCK", "SOLD_OUT", "ENDED", "DELETED"]
     .includes(listing.availability.toUpperCase());
-  const negotiationActive = Boolean(negotiation && ["running", "active", "awaiting_user"].includes(negotiation.status));
+  const negotiationActive = Boolean(negotiation && ["running", "awaiting_user"].includes(negotiation.status));
   const progress = negotiation
     ? negotiation.status === "completed" ? 100 : Math.round((negotiation.offers_sent / negotiation.max_offers) * 100)
     : 0;
@@ -890,7 +869,7 @@ function ListingCard({
           <div className="negotiation-progress">
             <div className="progress-heading">
               <span>Seller-model negotiation · {negotiation.status.replace(/_/g, " ")}</span>
-              <strong>{currency(negotiation.budget_total)} total budget</strong>
+              <strong>Target {currency(negotiation.target_total, negotiation.currency)}</strong>
             </div>
             <div
               className="progress-track"
@@ -903,80 +882,59 @@ function ListingCard({
             >
               <span style={{ width: `${progress}%` }} />
             </div>
+            <span className="progress-note">{negotiation.offers_sent}/{negotiation.max_offers} simulated buyer offers · no eBay offer or purchase was made</span>
+            {negotiation.status === "awaiting_user" && (
+              <div className="negotiation-pause" role="alert">
+                <strong>Paused: needs your attention</strong>
+                <p>{negotiation.error || negotiation.message || negotiation.decision_rationale}</p>
+                <p>Stop this simulation, then review the listing or search information before starting again.</p>
+              </div>
+            )}
             <details className="negotiation-trace">
               <summary>Agent decision details</summary>
               <p className="seller-model-message">{negotiation.error || negotiation.message}</p>
-              {negotiation.tax_estimate_missing && <span className="progress-note">Tax was unavailable, so the item offer ceiling subtracts known shipping only. No real offer or purchase is made.</span>}
-              <section className="negotiation-decision" aria-label="Negotiation decision details">
-              <p>Target total price: {currency(negotiation.target_total, listing.currency)} · Maximum total price: {currency(negotiation.budget_total, listing.currency)}</p>
-              <div className="decision-heading">
-                <span>Agent decision</span>
-                <strong>{negotiation.decision_action.replace(/_/g, " ")}</strong>
-              </div>
-              <p>{negotiation.decision_rationale}</p>
-              <div className="decision-metrics">
-                <div><span>Latest buyer offer</span><strong>{negotiation.latest_buyer_offer ? currency(negotiation.latest_buyer_offer.price, negotiation.latest_buyer_offer.currency) : "Not sent yet"}</strong></div>
-                <div><span>Estimated total</span><strong>{negotiation.latest_buyer_offer ? `${currency(negotiation.latest_buyer_offer.estimated_total, negotiation.latest_buyer_offer.currency)}${negotiation.tax_estimate_missing ? " + tax" : ""}` : "—"}</strong></div>
-                <div><span>Budget remaining</span><strong>{currency(negotiation.budget_remaining, listing.currency)}</strong></div>
-                <div><span>Offers remaining</span><strong>{negotiation.offers_remaining}/{negotiation.max_offers}</strong></div>
-              </div>
-              {negotiation.permitted_offer_range && (
-                <p className="decision-range">Next permitted offer: {currency(negotiation.permitted_offer_range.minimum, negotiation.permitted_offer_range.currency)}–{currency(negotiation.permitted_offer_range.maximum, negotiation.permitted_offer_range.currency)}</p>
+              {(negotiation.shipping_estimate_missing || negotiation.tax_estimate_missing) && (
+                <span className="progress-note">
+                  {negotiation.shipping_estimate_missing ? "Shipping" : ""}
+                  {negotiation.shipping_estimate_missing && negotiation.tax_estimate_missing ? " and " : ""}
+                  {negotiation.tax_estimate_missing ? "Tax" : ""} estimate unavailable; the agent pauses rather than treating the missing cost as zero.
+                </span>
               )}
-              <div className="decision-evidence">
-                <span>Evidence</span>
-                {negotiation.offer_strategy && <p>Market strategy: recommend {currency(negotiation.offer_strategy.recommended_total_price, listing.currency)} total from {negotiation.offer_strategy.market_summary.sample_size} comparable listings (median {currency(negotiation.offer_strategy.market_summary.median_price, listing.currency)}). {negotiation.offer_strategy.revision_reason}</p>}
-                {negotiation.market_evidence && <p>Comparable market median {currency(negotiation.market_evidence.median_price, listing.currency)} from {negotiation.market_evidence.sample_size} listings.</p>}
-                {negotiation.offer_history.filter((offer) => offer.actor === "seller").slice(-1).map((offer) => <p key={offer.offer_id}>Latest seller counter: {currency(offer.price, offer.currency)} (estimated total {currency(offer.estimated_total, offer.currency)}).</p>)}
-                {negotiation.decision_evidence.length > 0 && <p>Offer record: {negotiation.decision_evidence.join(", ")}</p>}
-              </div>
+              <section className="negotiation-decision" aria-label="Negotiation decision details">
+                <div className="decision-heading">
+                  <span>Agent decision</span>
+                  <strong>{negotiation.decision_action.replace(/_/g, " ")}</strong>
+                </div>
+                <p>{negotiation.decision_rationale}</p>
+                <div className="decision-metrics">
+                  <div><span>Target total</span><strong>{currency(negotiation.target_total, negotiation.currency)}</strong></div>
+                  <div><span>Latest buyer offer</span><strong>{negotiation.latest_buyer_offer ? currency(negotiation.latest_buyer_offer.price, negotiation.latest_buyer_offer.currency) : "Not sent yet"}</strong></div>
+                  <div><span>Estimated total</span><strong>{negotiation.latest_buyer_offer?.estimated_total === null || negotiation.latest_buyer_offer?.estimated_total === undefined ? "Unavailable" : `${currency(negotiation.latest_buyer_offer.estimated_total, negotiation.latest_buyer_offer.currency)}${negotiation.tax_estimate_missing ? " + tax" : ""}`}</strong></div>
+                  <div><span>Offers remaining</span><strong>{negotiation.offers_remaining}/{negotiation.max_offers}</strong></div>
+                </div>
+                <div className="decision-evidence">
+                  <span>Evidence</span>
+                  {negotiation.market_evidence && <p>Comparable market median {currency(negotiation.market_evidence.median_price, negotiation.market_evidence.currency)} from {negotiation.market_evidence.sample_size} listings (confidence {Math.round(negotiation.market_evidence.confidence * 100)}%).</p>}
+                  {negotiation.offer_history.filter((offer) => offer.actor === "seller").slice(-1).map((offer) => <p key={offer.offer_id}>Latest seller counter: {currency(offer.price, offer.currency)} (estimated total {offer.estimated_total === null ? "unavailable" : currency(offer.estimated_total, offer.currency)}).</p>)}
+                  {negotiation.decision_evidence.length > 0 && <p>Offer record: {negotiation.decision_evidence.join(", ")}</p>}
+                </div>
               </section>
+              <details className="negotiation-transcript">
+                <summary>Decision trace ({negotiation.trace.length})</summary>
+                <ol>
+                  {negotiation.trace.map((event, index) => (
+                    <li key={`${event.event_type}-${index}`}>
+                      <span>{event.actor} · {event.event_type.replace(/_/g, " ")}</span>
+                      <p>{event.message}</p>
+                      {event.evidence.length > 0 && <small>Evidence: {event.evidence.join(", ")}</small>}
+                      {event.created_at && <small>{new Date(event.created_at).toLocaleString()}</small>}
+                    </li>
+                  ))}
+                  {negotiation.trace.length === 0 && <li><p>No decision events yet.</p></li>}
+                </ol>
+              </details>
             </details>
-            <span className="progress-note">{negotiation.offers_sent}/{negotiation.max_offers} simulated buyer offers · no eBay offer was sent</span>
-            {negotiation.status === "active" && negotiation.can_continue && (
-              <button type="button" className="negotiation-step-button" onClick={() => onNegotiationAction("continue")}>Continue negotiation</button>
-            )}
-            {negotiation.status === "awaiting_user" && negotiation.can_accept_counter && (
-              <button type="button" className="negotiation-step-button accept-counter-button" onClick={() => onNegotiationAction("respond", "accept_counter")}>Accept simulated counter</button>
-            )}
-            {negotiation.status === "awaiting_user" && negotiation.can_continue_after_counter && (
-              <button type="button" className="negotiation-step-button" onClick={() => onNegotiationAction("respond", "continue_after_counter")}>Continue with a lower offer</button>
-            )}
-            {negotiation.status === "awaiting_user" && negotiation.can_continue_after_no_progress && (
-              <button type="button" className="negotiation-step-button" onClick={() => onNegotiationAction("respond", "continue_after_no_progress")}>Try one more offer</button>
-            )}
-            {negotiation.status === "awaiting_user" && (
-              <>
-                {negotiation.can_change_budget && !showBudgetForm && <button type="button" className="negotiation-step-button" onClick={() => { setBudgetDraft(negotiation.budget_total.toFixed(2)); setShowBudgetForm(true); }}>Change budget</button>}
-                {showBudgetForm && (
-                  <form className="budget-change-form" onSubmit={(event) => {
-                    event.preventDefault();
-                    if (Number(budgetDraft) > 0) onNegotiationAction("budget", budgetDraft);
-                    setBudgetDraft("");
-                    setShowBudgetForm(false);
-                  }}>
-                    <label htmlFor={`new-budget-${listing.id}`}>New maximum total budget</label>
-                    <div className="budget-change-row">
-                      <input id={`new-budget-${listing.id}`} type="number" min="0.01" step="0.01" required value={budgetDraft} onChange={(event) => setBudgetDraft(event.target.value)} placeholder={negotiation.budget_total.toFixed(2)} />
-                      <button type="submit" className="negotiation-step-button" disabled={!budgetDraft || Number(budgetDraft) <= 0}>Confirm budget</button>
-                    </div>
-                    <p>Confirming changes the total budget and recalculates the item-price ceiling after known shipping and tax.</p>
-                  </form>
-                )}
-                <form className="seller-guidance-form" onSubmit={(event) => {
-                  event.preventDefault();
-                  if (userGuidance.trim()) onNegotiationAction("respond", userGuidance.trim());
-                  setUserGuidance("");
-                }}>
-                  <label htmlFor={`guidance-${listing.id}`}>Other guidance</label>
-                  <input id={`guidance-${listing.id}`} value={userGuidance} onChange={(event) => setUserGuidance(event.target.value)} placeholder="Add a note for the agent" />
-                  <button type="submit" className="negotiation-step-button" disabled={!userGuidance.trim()}>Send</button>
-                </form>
-              </>
-            )}
-            {negotiationActive && negotiation.status !== "running" && (
-              <button type="button" className="negotiation-stop-button" onClick={() => onNegotiationAction("stop")}>Stop simulation</button>
-            )}
+            {negotiationActive && <button type="button" className="negotiation-stop-button" onClick={onStopNegotiation}>Stop simulation</button>}
             <details className="negotiation-transcript">
               <summary>Offer history ({negotiation.offer_history.length})</summary>
               <ol>
@@ -984,7 +942,7 @@ function ListingCard({
                   <li key={offer.offer_id}>
                     <span>{offer.actor === "buyer" ? "Your offer" : "Seller counter"} · {offer.status.replace(/_/g, " ").toLowerCase()}</span>
                     <strong>{currency(offer.price, offer.currency)}</strong>
-                    <p>Estimated total: {currency(offer.estimated_total, offer.currency)}{negotiation.tax_estimate_missing ? " + tax" : ""} · {new Date(offer.created_at).toLocaleString()}</p>
+                    <p>Estimated total: {offer.estimated_total === null ? "unavailable" : `${currency(offer.estimated_total, offer.currency)}${negotiation.tax_estimate_missing ? " + tax" : ""}`} · {offer.created_at ? new Date(offer.created_at).toLocaleString() : "Time unavailable"}</p>
                     {offer.message && <p>{offer.message}</p>}
                   </li>
                 ))}
@@ -1000,24 +958,20 @@ function ListingCard({
 
 function NegotiationNotice({
   listing,
-  budget,
   targetPrice,
   confirmed,
   busy,
   error,
-  onBudgetChange,
   onTargetPriceChange,
   onConfirmedChange,
   onSubmit,
   onClose,
 }: {
   listing: SearchListingView;
-  budget: string;
   targetPrice: string;
   confirmed: boolean;
   busy: boolean;
   error: string;
-  onBudgetChange: (value: string) => void;
   onTargetPriceChange: (value: string) => void;
   onConfirmedChange: (value: boolean) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void | Promise<void>;
@@ -1035,38 +989,24 @@ function NegotiationNotice({
         <button type="button" className="dialog-close" onClick={onClose} aria-label="Close">×</button>
         <span className="dialog-icon">↗</span>
         <p className="eyebrow">SELLER-MODEL SIMULATION</p>
-        <h2 id="negotiation-dialog-title">Set your target and maximum.</h2>
+        <h2 id="negotiation-dialog-title">Set your target total.</h2>
         <p className="dialog-listing-title">{listing.title}</p>
-        <p className="dialog-message">Choose a target total the agent can negotiate within on its own, and a maximum total it should bring back to you for approval. Both include known shipping and tax.</p>
+        <p className="dialog-message">The agent will negotiate automatically and accept a simulated seller counter only when its total is below this target. Enter an all-in target including known shipping and tax.</p>
         <form className="budget-form" onSubmit={onSubmit}>
-          <label htmlFor="negotiation-target">Target total price</label>
+          <label htmlFor="negotiation-target">Target total (item + shipping + tax)</label>
           <div className="budget-input-wrap">
             <span>$</span>
             <input id="negotiation-target" type="number" min="0.01" step="0.01" required value={targetPrice} onChange={(event) => onTargetPriceChange(event.target.value)} placeholder="0.00" autoFocus />
           </div>
-          <label htmlFor="negotiation-budget">Maximum total price</label>
-          <div className="budget-input-wrap">
-            <span>$</span>
-            <input
-              id="negotiation-budget"
-              type="number"
-              min="0.01"
-              step="0.01"
-              required
-              value={budget}
-              onChange={(event) => onBudgetChange(event.target.value)}
-              placeholder="0.00"
-            />
-          </div>
           <label className="budget-confirmation">
             <input type="checkbox" checked={confirmed} onChange={(event) => onConfirmedChange(event.target.checked)} />
-            <span>I confirm both price limits and want to start the simulated negotiation.</span>
+            <span>I confirm this target and want to start the simulated negotiation.</span>
           </label>
-          <p className="demo-disclaimer">The existing mock seller model will respond to simulated offers. This does not call eBay negotiation APIs or make a purchase.</p>
+          <p className="demo-disclaimer">The mock seller model will respond to simulated offers. No real eBay offer, acceptance, or purchase is made.</p>
           {error && <p className="search-error" role="alert">{error}</p>}
           <div className="dialog-actions">
             <button type="button" className="secondary-button" onClick={onClose} disabled={busy}>Cancel</button>
-            <button type="submit" className="primary-button dialog-button" disabled={busy || !budget || Number(budget) <= 0 || !targetPrice || Number(targetPrice) <= 0 || Number(targetPrice) > Number(budget) || !confirmed}>{busy ? "Starting…" : "Confirm & start"}</button>
+            <button type="submit" className="primary-button dialog-button" disabled={busy || !targetPrice || Number(targetPrice) <= 0 || !confirmed}>{busy ? "Starting…" : "Confirm & start"}</button>
           </div>
         </form>
       </section>
