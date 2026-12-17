@@ -5,6 +5,7 @@ import unittest
 from ebay_negotiation_agent.matching.service import MatchingService
 from ebay_negotiation_agent.market_intelligence import MarketIntelligenceService
 from ebay_negotiation_agent.search import EbayApiError, EbayClient, SearchRequest, SearchService
+from ebay_negotiation_agent.search.models import SearchListing
 from ebay_negotiation_agent.search.pricing import display_price_label
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -70,7 +71,7 @@ class SearchTransport:
 
 
 class SearchServiceTests(unittest.TestCase):
-    def test_combines_text_and_image_results_and_hydrates_once(self):
+    def test_image_search_retrieves_candidates_and_description_ranks_them(self):
         transport = SearchTransport()
         service = SearchService(EbayClient("app", "cert", opener=transport))
 
@@ -83,15 +84,17 @@ class SearchServiceTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(result.searched_by, ("text", "image"))
-        self.assertEqual(result.total_candidates, 2)
-        self.assertEqual(len(result.listings), 2)
+        self.assertEqual(result.searched_by, ("image",))
+        self.assertEqual(result.total_candidates, 1)
+        self.assertEqual(len(result.listings), 1)
         self.assertEqual(result.listings[0].description, "Black cropped leather jacket with silver hardware.")
         self.assertEqual(result.listings[0].shipping_price, "10.00")
-        self.assertEqual(len(result.matches), 2)
+        self.assertEqual(len(result.matches), 1)
         self.assertEqual(result.listings[0].item_id, result.matches[0].listing.item_id)
         self.assertGreaterEqual(result.matches[0].match_score, 0)
         self.assertLessEqual(result.matches[0].match_score, 100)
+        self.assertEqual(result.matches[0].evidence.bm25_rank, 1)
+        self.assertIn("leather", result.matches[0].evidence.matched_terms)
         self.assertIn("zip%3d02139", transport.requests[1].headers["X-ebay-c-enduserctx"].lower())
 
     def test_hydration_normalizes_size_and_keeps_shipping_and_tax_estimates(self):
@@ -225,6 +228,56 @@ class SearchServiceTests(unittest.TestCase):
         assert report.source == "ACTIVE_LISTINGS"
         assert report.assessments
         assert report.assessments[0].raw_match_score is not None
+
+    def test_seed_expansion_uses_top_listing_terms_and_returns_ranked_hydrated_results(self):
+        class SeedExpansionEbay:
+            def __init__(self):
+                self.queries = []
+
+            def search_text_summaries(self, query, *args, **kwargs):
+                self.queries.append(query)
+                return [{"itemId": "expanded-1", "title": "Black leather jacket size M"}]
+
+            def search_image_summaries(self, *args, **kwargs):
+                return []
+
+            def get_item(self, item_id, *, postal_code):
+                return {
+                    "itemId": item_id,
+                    "title": "Black leather jacket size M",
+                    "description": "Black leather jacket, gently worn.",
+                    "price": {"value": "70.00", "currency": "USD"},
+                    "shippingOptions": [{"shippingCost": {"value": "8.00", "currency": "USD"}}],
+                    "condition": "USED",
+                    "localizedAspects": [{"name": "Size", "value": "M"}],
+                }
+
+        ebay = SeedExpansionEbay()
+        service = SearchService(ebay, matching=MatchingService())
+        request = SearchRequest("black leather jacket", None, "M", "02139")
+        seed = SearchListing(
+            item_id="seed-1",
+            title="Black leather jacket",
+            description="Black leather jacket",
+            short_description=None,
+            item_url=None,
+            image_urls=(),
+            item_price="80.00",
+            shipping_price="8.00",
+            currency="USD",
+            condition="USED",
+            buying_options=("FIXED_PRICE",),
+            aspects={"Size": "M"},
+            availability="AVAILABLE",
+            raw_summary={},
+        )
+
+        expanded = service.expand_from_seeds(request, [seed])
+
+        assert ebay.queries == ["Black leather jacket Size M"]
+        assert [item.item_id for item in expanded.listings] == ["expanded-1"]
+        assert expanded.matches[0].listing.item_id == "expanded-1"
+        assert expanded.listings[0].description == "Black leather jacket, gently worn."
 
     def test_requires_text_or_image_size_and_postal_code(self):
         with self.assertRaises(ValueError):

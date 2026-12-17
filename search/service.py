@@ -35,7 +35,10 @@ class SearchService:
         summaries: dict[str, dict[str, Any]] = {}
         searched_by: list[str] = []
 
-        if request.text_description:
+        # With a reference image, use eBay's visual retrieval as the candidate
+        # source. The original description remains in SearchRequest and is
+        # passed to Matching below for BM25/Cohere relevance scoring.
+        if request.text_description and not request.image_base64:
             searched_by.append("text")
             for item in self.ebay.search_text_summaries(
                 query,
