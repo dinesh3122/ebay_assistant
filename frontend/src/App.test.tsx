@@ -91,6 +91,9 @@ function installFetch(searchPayload = searchResponse(), negotiationPayload?: Rec
     if (url === "/api/negotiations" && init?.method === "POST") {
       return new Response(JSON.stringify(negotiationPayload ?? negotiationResponse()), { status: 200, headers: { "Content-Type": "application/json" } });
     }
+    if (url.endsWith("/resume")) {
+      return new Response(JSON.stringify(negotiationResponse()), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     if (url.endsWith("/stop")) {
       return new Response(JSON.stringify(negotiationResponse({ status: "stopped", message: "You stopped the local simulation." })), { status: 200, headers: { "Content-Type": "application/json" } });
     }
@@ -210,6 +213,60 @@ describe("search dashboard", () => {
     const stopCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/stop"));
     expect(stopCall?.[0]).toBe("/api/negotiations/negotiation-1/stop");
     expect(await screen.findByText(/Seller-model negotiation · stopped/)).toBeTruthy();
+  });
+
+  it("shows reason-specific pause choices and resumes only after the user chooses", async () => {
+    const paused = negotiationResponse({
+      status: "awaiting_user",
+      state: "ask_user",
+      message: "The seller repeated the same counter.",
+      pending_question: {
+        reason: "seller_progress_slowed",
+        recommendation: "The seller repeated the same counter. Continue or stop?",
+        proposed_price: null,
+        choices: ["continue", "stop"],
+      },
+    });
+    const fetchMock = installFetch(searchResponse(), paused);
+    const user = await submitSearch();
+    await user.click(await screen.findByRole("button", { name: /Start negotiation/i }));
+    await user.type(screen.getByLabelText("Target total (item + shipping + tax)"), "100");
+    await user.click(screen.getByLabelText(/I confirm this target/i));
+    await user.click(screen.getByRole("button", { name: /Confirm & start/i }));
+
+    expect(await screen.findByRole("button", { name: "Continue negotiation" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop negotiation" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept this simulated counter" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Continue negotiation" }));
+
+    const resumeCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/resume"));
+    expect(resumeCall?.[0]).toBe("/api/negotiations/negotiation-1/resume");
+    expect(JSON.parse(String(resumeCall?.[1]?.body))).toEqual({ choice: "continue" });
+  });
+
+  it("lets the user change the all-in target when the pause offers that choice", async () => {
+    const paused = negotiationResponse({
+      status: "awaiting_user",
+      state: "ask_user",
+      pending_question: {
+        reason: "target_change_requested",
+        recommendation: "A target change is needed.",
+        proposed_price: null,
+        choices: ["change_target", "stop"],
+      },
+    });
+    const fetchMock = installFetch(searchResponse(), paused);
+    const user = await submitSearch();
+    await user.click(await screen.findByRole("button", { name: /Start negotiation/i }));
+    await user.type(screen.getByLabelText("Target total (item + shipping + tax)"), "100");
+    await user.click(screen.getByLabelText(/I confirm this target/i));
+    await user.click(screen.getByRole("button", { name: /Confirm & start/i }));
+
+    await user.type(await screen.findByLabelText("Change all-in target"), "120");
+    await user.click(screen.getByRole("button", { name: "Update target" }));
+
+    const resumeCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/resume"));
+    expect(JSON.parse(String(resumeCall?.[1]?.body))).toEqual({ choice: "change_target", target_total: 120 });
   });
 
   it("keeps the simulation running and explains the item-price fallback when costs are unknown", async () => {

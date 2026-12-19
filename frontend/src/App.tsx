@@ -122,6 +122,12 @@ type NegotiationView = {
     currency: string;
   } | null;
   offer_history: NegotiationOfferView[];
+  pending_question?: {
+    reason: string;
+    recommendation: string;
+    proposed_price: number | null;
+    choices: string[];
+  } | null;
   trace: NegotiationEventView[];
 };
 
@@ -217,6 +223,7 @@ function App() {
   const [targetDraft, setTargetDraft] = useState("");
   const [targetConfirmed, setTargetConfirmed] = useState(false);
   const [negotiationBusy, setNegotiationBusy] = useState(false);
+  const [negotiationActionBusy, setNegotiationActionBusy] = useState(false);
   const [negotiationError, setNegotiationError] = useState("");
   const [activeNegotiations, setActiveNegotiations] = useState<Record<string, NegotiationView>>({});
 
@@ -283,6 +290,36 @@ function App() {
           error: error instanceof Error ? error.message : "Negotiation action failed.",
         },
       }));
+    }
+  };
+
+  const resumeNegotiation = async (listingId: string, choice: string, targetTotal?: number) => {
+    const current = activeNegotiations[listingId];
+    if (!current) return;
+    setNegotiationActionBusy(true);
+    setNegotiationError("");
+    try {
+      const response = await fetch(`/api/negotiations/${current.negotiation_id}/resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ choice, ...(targetTotal === undefined ? {} : { target_total: targetTotal }) }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail = payload.detail;
+        throw new Error(typeof detail === "string" ? detail : detail?.message || `Negotiation action failed (${response.status}).`);
+      }
+      setActiveNegotiations((items) => ({ ...items, [listingId]: payload as NegotiationView }));
+    } catch (error) {
+      setActiveNegotiations((items) => ({
+        ...items,
+        [listingId]: {
+          ...items[listingId],
+          error: error instanceof Error ? error.message : "Negotiation action failed.",
+        },
+      }));
+    } finally {
+      setNegotiationActionBusy(false);
     }
   };
 
@@ -451,6 +488,8 @@ function App() {
             }}
             activeNegotiations={activeNegotiations}
             onStopNegotiation={stopNegotiation}
+            onResumeNegotiation={resumeNegotiation}
+            negotiationActionBusy={negotiationActionBusy}
             onToggleLike={(id) => setLikedIds((current) => {
               const next = new Set(current);
               if (next.has(id)) next.delete(id);
@@ -635,12 +674,14 @@ type ResultsPageProps = {
   onDismissListing: (id: string) => void;
   activeNegotiations: Record<string, NegotiationView>;
   onStopNegotiation: (listingId: string) => void;
+  onResumeNegotiation: (listingId: string, choice: string, targetTotal?: number) => void;
+  negotiationActionBusy: boolean;
   onToggleLike: (id: string) => void;
   onStartNegotiation: (listing: SearchListingView) => void;
   onBack: () => void;
 };
 
-function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing, marketSummary, searchQuery, dataMode, demoSnapshot, searchedBy, likedIds, onDismissListing, activeNegotiations, onStopNegotiation, onToggleLike, onStartNegotiation, onBack }: ResultsPageProps) {
+function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing, marketSummary, searchQuery, dataMode, demoSnapshot, searchedBy, likedIds, onDismissListing, activeNegotiations, onStopNegotiation, onResumeNegotiation, negotiationActionBusy, onToggleLike, onStartNegotiation, onBack }: ResultsPageProps) {
   const [filter, setFilter] = useState<"all" | "liked" | "strong" | "deals">("all");
   const [sort, setSort] = useState<"match" | "deal" | "price_low" | "price_high">("match");
   const eligibleListings = results.filter((item) => (item.match_score ?? 0) >= MATCH_SCORE_FLOOR);
@@ -774,6 +815,8 @@ function ResultsPage({ form, previewUrl, listings: results, hasDismissedListing,
             onToggleLike={() => onToggleLike(listing.id)}
             onStartNegotiation={() => onStartNegotiation(listing)}
             onStopNegotiation={() => onStopNegotiation(listing.id)}
+            onResumeNegotiation={(choice, targetTotal) => onResumeNegotiation(listing.id, choice, targetTotal)}
+            negotiationActionBusy={negotiationActionBusy}
           />
         ))}
       </div>
@@ -800,6 +843,8 @@ function ListingCard({
   onToggleLike,
   onStartNegotiation,
   onStopNegotiation,
+  onResumeNegotiation,
+  negotiationActionBusy,
 }: {
   listing: SearchListingView;
   index: number;
@@ -810,8 +855,11 @@ function ListingCard({
   onToggleLike: () => void;
   onStartNegotiation: () => void;
   onStopNegotiation: () => void;
+  onResumeNegotiation: (choice: string, targetTotal?: number) => void;
+  negotiationActionBusy: boolean;
 }) {
   const [imageFailed, setImageFailed] = useState(false);
+  const [resumeTarget, setResumeTarget] = useState("");
   const matchScore = Math.round(listing.match_score ?? 0);
   const dealScore = listing.recommendation_score ?? 0;
   const image = listing.image_url && !imageFailed ? listing.image_url : null;
@@ -914,8 +962,65 @@ function ListingCard({
             {negotiation.status === "awaiting_user" && (
               <div className="negotiation-pause" role="alert">
                 <strong>Paused: needs your attention</strong>
-                <p>{negotiation.error || negotiation.message || negotiation.decision_rationale}</p>
-                <p>Stop this simulation, then review the listing or search information before starting again.</p>
+                <p>{negotiation.pending_question?.recommendation || negotiation.error || negotiation.message || negotiation.decision_rationale}</p>
+                {negotiation.pending_question?.proposed_price !== null && negotiation.pending_question?.proposed_price !== undefined && (
+                  <p>Proposed item price: {currency(negotiation.pending_question.proposed_price, negotiation.currency)}</p>
+                )}
+                <div className="negotiation-pause-actions">
+                  {(negotiation.pending_question?.choices ?? ["stop"]).map((choice) => {
+                    const label: Record<string, string> = {
+                      continue: "Continue negotiation",
+                      accept_counter: "Accept this simulated counter",
+                      retry_availability: "Retry availability check",
+                      stop: "Stop negotiation",
+                    };
+                    if (choice === "change_target") {
+                      return (
+                        <form
+                          className="budget-change-form"
+                          key={choice}
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            const target = Number(resumeTarget);
+                            if (Number.isFinite(target) && target > 0) onResumeNegotiation(choice, target);
+                          }}
+                        >
+                          <label htmlFor={`resume-target-${negotiation.negotiation_id}`}>Change all-in target</label>
+                          <div className="budget-change-row">
+                            <input
+                              id={`resume-target-${negotiation.negotiation_id}`}
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              required
+                              value={resumeTarget}
+                              onChange={(event) => setResumeTarget(event.target.value)}
+                              placeholder="New target total"
+                            />
+                            <button type="submit" className="negotiation-step-button" disabled={negotiationActionBusy || !resumeTarget || Number(resumeTarget) <= 0}>Update target</button>
+                          </div>
+                        </form>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        className={`negotiation-step-button${choice === "accept_counter" ? " accept-counter-button" : ""}`}
+                        key={choice}
+                        onClick={() => onResumeNegotiation(choice)}
+                        disabled={negotiationActionBusy}
+                      >
+                        {negotiationActionBusy ? "Updating…" : label[choice] ?? choice.replace(/_/g, " ")}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {negotiation.status === "error" && (
+              <div className="negotiation-pause negotiation-error" role="alert">
+                <strong>Agent stopped safely</strong>
+                <p>{negotiation.error || negotiation.message || "The negotiation could not continue. No further offer was sent."}</p>
               </div>
             )}
             <details className="negotiation-trace">
@@ -962,7 +1067,7 @@ function ListingCard({
                 </ol>
               </details>
             </details>
-            {negotiationActive && <button type="button" className="negotiation-stop-button" onClick={onStopNegotiation}>Stop simulation</button>}
+            {negotiation?.status === "running" && <button type="button" className="negotiation-stop-button" onClick={onStopNegotiation}>Stop simulation</button>}
             <details className="negotiation-transcript">
               <summary>Offer history ({negotiation.offer_history.length})</summary>
               <ol>

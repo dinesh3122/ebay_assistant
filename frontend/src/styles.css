@@ -216,8 +216,12 @@ h1 em { color: var(--green); font-family: var(--serif); font-weight: 500; letter
 .progress-track span { height: 100%; display: block; border-radius: inherit; background: #678d6d; transition: width .35s ease; }
 .progress-note { display: block; margin-top: 6px; color: #9aa198; font-size: 8px; }
 .negotiation-pause { margin-top: 9px; padding: 9px 10px; border: 1px solid #eadfbe; border-radius: 7px; background: #fffaf0; color: #746543; font-size: 9px; line-height: 1.5; }
+.negotiation-error { border-color: #e6d4d2; background: #fff7f6; color: #805752; }
+.negotiation-error strong { color: #7a4944; }
 .negotiation-pause strong { display: block; color: #665833; }
 .negotiation-pause p { margin: 4px 0 0; }
+.negotiation-pause-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 7px; margin-top: 8px; }
+.negotiation-pause-actions > .negotiation-step-button { margin: 0; }
 .seller-model-message { margin: 9px 0 0; color: #687168; font-size: 10px; line-height: 1.5; }
 .negotiation-decision { margin-top: 10px; padding: 10px 11px; border: 1px solid #e3e9df; border-radius: 8px; background: #f8faf7; }
 .decision-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #526753; font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
@@ -240,7 +244,7 @@ h1 em { color: var(--green); font-family: var(--serif); font-weight: 500; letter
 .seller-guidance-form label { grid-column: 1 / -1; color: #687168; font-size: 9px; font-weight: 600; }
 .seller-guidance-form input { min-width: 0; height: 32px; padding: 0 9px; border: 1px solid #dfe4dc; border-radius: 6px; font-size: 9px; }
 .seller-guidance-form .negotiation-step-button { margin: 0; }
-.budget-change-form { margin-top: 10px; padding: 9px; border: 1px solid #e5e9e2; border-radius: 7px; background: #fafbf9; }
+.budget-change-form { flex: 1 1 100%; margin-top: 2px; padding: 9px; border: 1px solid #e5e9e2; border-radius: 7px; background: #fafbf9; }
 .budget-change-form label { display: block; margin-bottom: 6px; color: #687168; font-size: 9px; font-weight: 600; }
 .budget-change-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
 .budget-change-row input { min-width: 0; height: 30px; padding: 0 8px; border: 1px solid #dfe4dc; border-radius: 6px; font-size: 10px; }
