@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ebay_negotiation_agent import api
+from ebay_negotiation_agent.negotiate.agent import NegotiationRunResult
 from ebay_negotiation_agent.search.demo import DemoSearchService
 
 
@@ -80,13 +81,25 @@ def test_demo_negotiation_availability_uses_snapshot_without_live_ebay_calls(mon
     monkeypatch.setattr(api, "EbayClient", _forbid)
     monkeypatch.setattr(api, "_build_matching_service", _forbid)
     observed = {}
-    make_engine = api._create_negotiation_engine
 
-    def capture_availability(state, offer_api, availability_check):
-        observed["status"] = availability_check(state.listing)
-        return make_engine(state, offer_api, availability_check)
+    class CaptureAvailabilityService:
+        async def run(self, context):
+            observed["status"] = context.availability_check(context.state.listing)
+            context.status = "stopped"
+            context.message = "Stopped by demo test."
+            context.decision_action = "stop"
+            context.decision_reason_code = "demo_test_complete"
+            context.decision_rationale = context.message
+            return NegotiationRunResult(
+                context.status,
+                context.message,
+                context.decision_action,
+                context.decision_reason_code,
+                context.decision_rationale,
+                context.pending_question,
+            )
 
-    monkeypatch.setattr(api, "_create_negotiation_engine", capture_availability)
+    monkeypatch.setattr(api, "_create_negotiation_agent_service", CaptureAvailabilityService)
 
     client = TestClient(api.create_app())
     search_response = client.post("/api/search", json=_search_payload())

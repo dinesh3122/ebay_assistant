@@ -1,5 +1,5 @@
-"""Shared domain types used by service packages."""
+"""Shared models required by the local Offer API simulation."""
 
-from .models import Listing, NegotiationEvent, NegotiationState
+from .models import Listing, NegotiationEvent
 
-__all__ = ["Listing", "NegotiationEvent", "NegotiationState"]
+__all__ = ["Listing", "NegotiationEvent"]

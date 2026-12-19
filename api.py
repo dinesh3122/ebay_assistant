@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
 import os
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -22,7 +23,7 @@ from .auth.auth import EbayAuthError, EbayAuthConfig
 from .matching.configuration import matching_service_from_env
 from .market_intelligence import MarketIntelligenceService
 from .market_intelligence.market import ListingMarketAssessment, MarketIntelligenceReport
-from .negotiate.engine import DeterministicNegotiationEngine, NegotiationResult
+from .negotiate.agent import NegotiationAgentService, NegotiationRunResult
 from .negotiate.seller import MockSellerModel
 from .negotiate.state import (
     AuthorizedAction,
@@ -32,10 +33,12 @@ from .negotiate.state import (
     ListingFacts,
     MarketPriceDistribution,
     Money,
+    NegotiationAuditEvent,
     NegotiationContext,
     OfferActor,
     OfferKind,
 )
+from .negotiate.tools import NegotiationToolContext, NegotiationToolbox
 from .search import EbayApiError, EbayClient, NoMatchQueryStore, SearchRequest, SearchService
 from .search.demo import DemoSearchService
 from .search.models import SearchListing, SearchResult
@@ -60,19 +63,32 @@ class NegotiationStartPayload(BaseModel):
     confirmed: bool
 
 
+class NegotiationResumePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    choice: str = Field(min_length=1, max_length=40)
+    target_total: float | None = Field(default=None, gt=0, le=1_000_000)
+
+
 @dataclass
 class NegotiationRun:
     negotiation_id: str
     search_id: str
     item_id: str
-    engine: DeterministicNegotiationEngine
-    status: str = "running"
-    message: str = "Starting the seller-model negotiation."
+    context: NegotiationToolContext
+    agent_service: NegotiationAgentService
     error: str | None = None
 
     def response(self) -> dict[str, object]:
-        state = self.engine.state
-        decision = self.engine.last_decision or self.engine.policy.evaluate(state)
+        state = self.context.state
+        decision_evidence = next(
+            (
+                list(event.evidence)
+                for event in reversed(state.audit_events)
+                if event.actor == "agent_guardrail"
+            ),
+            [],
+        )
         offer_history = _serialize_offer_history(state.offer_history)
         latest_buyer = next(
             (
@@ -98,9 +114,9 @@ class NegotiationRun:
             "negotiation_id": self.negotiation_id,
             "search_id": self.search_id,
             "listing_id": self.item_id,
-            "status": self.status,
-            "state": decision.action.value,
-            "message": self.message,
+            "status": self.context.status,
+            "state": self.context.decision_action,
+            "message": self.context.message,
             "error": self.error,
             "target_total": float(state.target_total.amount),
             "currency": state.target_total.currency,
@@ -109,10 +125,10 @@ class NegotiationRun:
             "offers_sent": state.buyer_offers_sent,
             "max_offers": state.buyer_offer_limit,
             "offers_remaining": state.offers_remaining,
-            "decision_action": decision.action.value,
-            "decision_reason_code": decision.reason_code,
-            "decision_rationale": decision.rationale,
-            "decision_evidence": list(decision.evidence),
+            "decision_action": self.context.decision_action,
+            "decision_reason_code": self.context.decision_reason_code,
+            "decision_rationale": self.context.decision_rationale,
+            "decision_evidence": decision_evidence,
             "latest_buyer_offer": None if latest_buyer is None else {
                 "price": float(latest_buyer.item_price.amount),
                 "estimated_total": None if latest_buyer.total_price is None else float(latest_buyer.total_price.amount),
@@ -120,6 +136,7 @@ class NegotiationRun:
             },
             "market_evidence": market,
             "offer_history": offer_history,
+            "pending_question": self.context.pending_question,
             "trace": [
                 {
                     "actor": event.actor,
@@ -257,17 +274,21 @@ def _create_availability_checker(search_service: object, postal_code: str):
     return check
 
 
-def _create_negotiation_engine(
+def _create_negotiation_tool_context(
     state: NegotiationContext,
     offer_api: MockOfferApi,
     availability_check,
-) -> DeterministicNegotiationEngine:
-    return DeterministicNegotiationEngine(
-        state,
-        offer_api,
+) -> NegotiationToolContext:
+    return NegotiationToolContext(
+        state=state,
+        offer_api=offer_api,
         availability_check=availability_check,
-        turn_delay_seconds=float(os.getenv("NEGOTIATION_TURN_DELAY_SECONDS", "10")),
+        turn_delay_seconds=max(0.0, float(os.getenv("NEGOTIATION_TURN_DELAY_SECONDS", "10"))),
     )
+
+
+def _create_negotiation_agent_service() -> NegotiationAgentService:
+    return NegotiationAgentService(max_turns=12)
 
 
 def _market_distribution(report: MarketIntelligenceReport, currency: str) -> MarketPriceDistribution | None:
@@ -325,28 +346,64 @@ def _serialize_offer_history(events) -> list[dict[str, object]]:
     return serialized
 
 
-def _finish_run(run: NegotiationRun, result: NegotiationResult) -> None:
-    run.message = result.message
-    run.error = None
-    run.status = result.status
-    if run.status in {"completed", "stopped"}:
+def _finish_run(run: NegotiationRun, result: NegotiationRunResult) -> None:
+    with run.context._control_lock:
+        if run.context.stop_requested:
+            run.context.status = "stopped"
+            run.context.message = "You stopped the local simulation. No purchase was made."
+            run.context.decision_action = "stop"
+            run.context.decision_reason_code = "user_stopped"
+            run.context.decision_rationale = run.context.message
+            run.context.pending_question = None
+            run.error = None
+            return
+        run.context.status = result.status
+        run.context.message = result.message
+        run.context.decision_action = result.decision_action
+        run.context.decision_reason_code = result.reason_code
+        run.context.decision_rationale = result.rationale
+        run.context.pending_question = result.pending_question
+        run.error = result.message if result.status == "error" else None
+        terminal = run.context.status in {"completed", "stopped", "error"}
+    if terminal:
         with _session_lock:
             if _active_negotiation_by_search.get(run.search_id) == run.negotiation_id:
                 _active_negotiation_by_search.pop(run.search_id, None)
 
 
-def _run_engine(negotiation_id: str) -> None:
+def _run_agent(negotiation_id: str) -> None:
     with _session_lock:
         run = _negotiations.get(negotiation_id)
-        if run is None or run.status == "stopped":
+        if run is None or run.context.status == "stopped":
             return
     try:
-        result = run.engine.run()
+        result = asyncio.run(run.agent_service.run(run.context))
         _finish_run(run, result)
-    except Exception:
-        logger.exception("Seller-model negotiation run failed")
-        run.status = "error"
-        run.error = "The seller-model run failed. Check the backend logs and configuration, then try again."
+    except Exception as exc:
+        # Keep provider/network exception text out of logs and user-visible data.
+        logger.error("Negotiation agent orchestration failed (%s)", type(exc).__name__)
+        with run.context._control_lock:
+            if run.context.stop_requested:
+                run.context.status = "stopped"
+                run.context.message = "You stopped the local simulation. No purchase was made."
+                run.context.decision_action = "stop"
+                run.context.decision_reason_code = "user_stopped"
+                run.context.decision_rationale = run.context.message
+                run.context.pending_question = None
+                return
+            run.context.status = "error"
+            run.context.message = "The negotiation agent failed safely. No further offer was sent."
+            run.context.decision_action = "stop"
+            run.context.decision_reason_code = "agent_error"
+            run.context.decision_rationale = "The SDK run ended without a guarded terminal outcome."
+            run.error = "The negotiation agent failed safely. No further offer was sent."
+            audit = NegotiationAuditEvent(
+                "agent_guardrail",
+                "agent_error",
+                run.context.decision_rationale,
+                datetime.now(timezone.utc),
+            )
+            run.context.state = replace(run.context.state, audit_events=run.context.state.audit_events + (audit,))
         with _session_lock:
             if _active_negotiation_by_search.get(run.search_id) == run.negotiation_id:
                 _active_negotiation_by_search.pop(run.search_id, None)
@@ -477,7 +534,7 @@ def create_app() -> FastAPI:
             stored = _search_sessions.get(payload.search_id)
             if stored is None:
                 raise HTTPException(status_code=404, detail="Search session not found; run the search again")
-            if any(run.status in {"running", "active", "awaiting_user", "queued"} for run in _negotiations.values()):
+            if any(run.context.status in {"running", "active", "awaiting_user", "queued"} for run in _negotiations.values()):
                 raise HTTPException(status_code=409, detail="Only one negotiation may be active at a time")
 
             search_result, report, postal_code = stored
@@ -533,7 +590,15 @@ def create_app() -> FastAPI:
                     if report.market_summary is not None
                     else None
                 ),
-                market_evidence=tuple(report.comparable_listing_ids),
+                market_evidence=tuple(
+                    (
+                        f"comparable_item_id:{comp.item_id}; "
+                        f"item_price:{comp.item_price} {comp.currency or currency_code}; "
+                        f"shipping_estimate:{comp.shipping_price if comp.shipping_price is not None else 'unknown'}"
+                    )
+                    for comparable_id in report.comparable_listing_ids
+                    if (comp := listing_by_id.get(comparable_id)) is not None
+                ),
                 condition_warnings=tuple(
                     target_assessment.condition.warnings if target_assessment else ()
                 ),
@@ -546,6 +611,11 @@ def create_app() -> FastAPI:
                     value for value in (
                         f"title:{target.title}" if target.title else None,
                         f"condition:{target.condition}" if target.condition else None,
+                        (
+                            f"listing_description_unverified:{(target.description or target.short_description)[:4000]}"
+                            if target.description or target.short_description
+                            else None
+                        ),
                     ) if value
                 ),
             )
@@ -561,17 +631,23 @@ def create_app() -> FastAPI:
             )
             search_service, _ = _services()
             availability_check = _create_availability_checker(search_service, postal_code)
-            engine = _create_negotiation_engine(context, offer_api, availability_check)
+            tool_context = _create_negotiation_tool_context(context, offer_api, availability_check)
+            NegotiationToolbox(tool_context).record_user_action(
+                "simulation_authorized",
+                "The user confirmed local simulated offers and automatic acceptance of seller counters strictly below target.",
+                evidence=(f"listing_id:{target.item_id}", f"target_total:{target_total.amount:.2f} {currency_code}"),
+            )
             run = NegotiationRun(
                 negotiation_id=negotiation_id,
                 search_id=payload.search_id,
                 item_id=target.item_id,
-                engine=engine,
+                context=tool_context,
+                agent_service=_create_negotiation_agent_service(),
             )
             _negotiations[negotiation_id] = run
             _active_negotiation_by_search[payload.search_id] = negotiation_id
 
-        background_tasks.add_task(_run_engine, negotiation_id)
+        background_tasks.add_task(_run_agent, negotiation_id)
         return run.response()
 
     @app.get("/api/negotiations/{negotiation_id}")
@@ -582,21 +658,113 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Negotiation not found")
         return run.response()
 
+    @app.post("/api/negotiations/{negotiation_id}/resume")
+    def resume_negotiation(
+        negotiation_id: str,
+        payload: NegotiationResumePayload,
+        background_tasks: BackgroundTasks,
+    ) -> dict[str, object]:
+        with _session_lock:
+            run = _negotiations.get(negotiation_id)
+            if run is None:
+                raise HTTPException(status_code=404, detail="Negotiation not found")
+            question = run.context.pending_question
+            if run.context.status != "awaiting_user" or question is None:
+                raise HTTPException(status_code=409, detail="This negotiation is not waiting for a user choice")
+            if payload.choice not in question.get("choices", []):
+                raise HTTPException(status_code=409, detail="That choice is not available for this negotiation pause")
+
+            toolbox = NegotiationToolbox(run.context)
+            toolbox.record_user_action(
+                "resume_choice",
+                f"The user chose {payload.choice} in response to the pending negotiation question.",
+                evidence=(f"choice:{payload.choice}",),
+            )
+            if payload.choice == "stop":
+                toolbox.record_user_action("user_stopped", "The user stopped the local simulation before resuming.")
+                run.context.status = "stopped"
+                run.context.message = "You stopped the local simulation. No purchase was made."
+                run.context.decision_action = "stop"
+                run.context.decision_reason_code = "user_stopped"
+                run.context.decision_rationale = run.context.message
+                run.context.pending_question = None
+                run.context.user_guidance = None
+                _active_negotiation_by_search.pop(run.search_id, None)
+                return run.response()
+
+            if payload.choice == "change_target":
+                if payload.target_total is None:
+                    raise HTTPException(status_code=422, detail="A new all-in target total is required")
+                try:
+                    new_target = Money(payload.target_total, run.context.state.target_total.currency)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail="The new target total is invalid") from exc
+                previous_target = run.context.state.target_total
+                run.context.state = replace(run.context.state, target_total=new_target)
+                toolbox.record_user_action(
+                    "target_changed",
+                    "The user changed the all-in negotiation target.",
+                    evidence=(
+                        f"previous_target:{previous_target.amount:.2f} {previous_target.currency}",
+                        f"new_target:{new_target.amount:.2f} {new_target.currency}",
+                    ),
+                )
+                run.context.user_guidance = f"The user changed the all-in target to {new_target.amount:.2f} {new_target.currency}. Reinspect market evidence, then continue only within the deterministic guardrails."
+                latest_seller = run.context.state.latest_seller_event
+                if latest_seller is not None and NegotiationToolbox(run.context).accept_counter_with_user_approval():
+                    run.context.pending_question = None
+                    _active_negotiation_by_search.pop(run.search_id, None)
+                    return run.response()
+            elif payload.choice == "accept_counter":
+                toolbox.record_user_action(
+                    "counter_acceptance_authorized",
+                    "The user explicitly chose to accept the eligible simulated seller counter.",
+                )
+                if not NegotiationToolbox(run.context).accept_counter_with_user_approval():
+                    raise HTTPException(status_code=409, detail="The seller counter is not eligible for below-target acceptance")
+                run.context.pending_question = None
+                _active_negotiation_by_search.pop(run.search_id, None)
+                return run.response()
+            elif payload.choice == "retry_availability":
+                run.context.user_guidance = "The user asked you to retry the listing availability check. Inspect the market, then verify availability immediately before any offer."
+            elif payload.choice == "continue":
+                run.context.user_guidance = "The user chose to continue. Reinspect the market and seller history, then proceed autonomously within the existing target and hard guardrails."
+            else:
+                raise HTTPException(status_code=409, detail="That choice is not supported")
+
+            run.context.status = "running"
+            run.context.message = "The agent resumed with the user's choice."
+            run.context.decision_action = "continue"
+            run.context.decision_reason_code = "user_resumed"
+            run.context.decision_rationale = "The agent will continue within the existing deterministic guardrails."
+            run.context.pending_question = None
+            run.context.market_reviewed = False
+            run.context.replan_required = False
+            _active_negotiation_by_search[run.search_id] = run.negotiation_id
+
+        background_tasks.add_task(_run_agent, negotiation_id)
+        return run.response()
+
     @app.post("/api/negotiations/{negotiation_id}/stop")
     def stop_negotiation(negotiation_id: str) -> dict[str, object]:
         with _session_lock:
             run = _negotiations.get(negotiation_id)
             if run is None:
                 raise HTTPException(status_code=404, detail="Negotiation not found")
-            if run.status == "running":
-                run.engine.request_stop()
-                run.message = "Stopping the local simulation after the current seller response."
-                return run.response()
-            if run.status == "awaiting_user":
-                run.engine.request_stop()
-                run.status = "stopped"
-                run.message = "You stopped the local simulation. No purchase was made."
-                _active_negotiation_by_search.pop(run.search_id, None)
+            with run.context._control_lock:
+                if run.context.status in {"running", "awaiting_user"}:
+                    run.context.stop_requested = True
+                    run.context.status = "stopped"
+                    run.context.message = "You stopped the local simulation. No purchase was made."
+                    run.context.decision_action = "stop"
+                    run.context.decision_reason_code = "user_stopped"
+                    run.context.decision_rationale = run.context.message
+                    run.context.pending_question = None
+                    NegotiationToolbox(run.context).record_user_action(
+                        "user_stopped",
+                        "The user stopped the local negotiation simulation.",
+                    )
+                    _active_negotiation_by_search.pop(run.search_id, None)
         return run.response()
 
     return app

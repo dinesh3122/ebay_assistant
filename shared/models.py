@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Any
 
 
@@ -21,15 +20,6 @@ class Listing:
     @property
     def total_price(self) -> float:
         return round(self.price + self.shipping, 2)
-
-
-class NegotiationState(str, Enum):
-    AWAITING_APPROVAL = "awaiting_approval"
-    OFFER_SENT = "offer_sent"
-    USER_INPUT_REQUIRED = "user_input_required"
-    ACCEPTED = "accepted"
-    DECLINED = "declined"
-    CLOSED = "closed"
 
 
 @dataclass(frozen=True)

@@ -1,12 +1,11 @@
-"""Tool-calling eBay negotiation agent prototype."""
+"""eBay clothing search and guarded negotiation agent."""
 
-from .shared.models import Listing, NegotiationEvent, NegotiationState
-from .negotiate.agent import ToolCallingNegotiationAgent, ToolAgentResult
+from .shared.models import Listing, NegotiationEvent
+from .negotiate.agent import NegotiationAgentService, NegotiationRunResult
 
 __all__ = [
     "Listing",
     "NegotiationEvent",
-    "NegotiationState",
-    "ToolAgentResult",
-    "ToolCallingNegotiationAgent",
+    "NegotiationAgentService",
+    "NegotiationRunResult",
 ]
