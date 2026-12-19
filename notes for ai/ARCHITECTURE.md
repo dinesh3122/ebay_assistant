@@ -2,7 +2,7 @@
 
 ## Runtime status
 
-This document separates the current implementation from planned service boundaries. As of 2026-12-17, the application runs as one React frontend and one FastAPI process. The Python package directories are in-process modules, not separately deployed services.
+This document separates the current implementation from planned service boundaries. As of 2026-12-18, the application runs as one React frontend and one FastAPI process. The Python package directories are in-process modules, not separately deployed services.
 
 Implemented API routes:
 
@@ -10,6 +10,7 @@ Implemented API routes:
 - POST /api/search
 - POST /api/negotiations
 - GET /api/negotiations/{negotiation_id}
+- POST /api/negotiations/{negotiation_id}/resume
 - POST /api/negotiations/{negotiation_id}/stop
 
 There is no user-login route or live transaction route.
@@ -31,9 +32,9 @@ FastAPI application (api.py)
       +--> MarketIntelligenceService
       |
       +--> local negotiation API
-             +--> DeterministicNegotiationEngine
-                    +--> deterministic policy and market-aware strategy
-                    +--> MockOfferApi --> MockSellerModel
+             +--> NegotiationAgentService --> OpenAI Agents SDK Runner
+                    +--> inspect_market / submit_offer / ask_user / finish_negotiation
+                    +--> deterministic guardrails --> MockOfferApi --> MockSellerModel
 
 Process memory:
   search sessions and negotiation runs
@@ -92,15 +93,15 @@ A zero standard deviation makes the condition score the recommendation score. Ot
 
 ### Negotiate
 
-The active negotiation route uses negotiate/state.py, policy.py, strategy.py, and engine.py. It creates a DeterministicNegotiationEngine with a MarketAwareOfferStrategy, a MockOfferApi, and a seeded MockSellerModel. The engine records offer history and an audit trace in its in-memory state.
+The active route uses `negotiate/agent.py`, `tools.py`, `guardrails.py`, and `state.py`. `NegotiationAgentService` creates one OpenAI Agents SDK `Agent` and runs it through the SDK `Runner`, with a bounded 12-turn limit. The model chooses actions and item-price offers through four SDK function tools. It must call `inspect_market` before its first offer; that tool exposes the Market Intelligence summary and comparable prices, target, current seller price, cost status, offer count, market warnings, separate facts and claims, and ordered history.
 
-The user submits one target_total and explicit confirmed=true to start. That confirmation authorizes only simulated buyer offers and simulated acceptance of a seller counter below the target. Every buyer offer is checked against the target comparison limit, the current seller item price, the five-offer limit, and fresh listing availability. No real offer, acceptance, purchase, or charge is made.
+`submit_offer` is the only tool that mutates the seller thread. Deterministic guardrails check authorization, positive price, currency, strict target and current-seller limits, improvement over the prior buyer price, offer count, and current availability immediately before calling `MockOfferApi`. No real eBay offer, acceptance, purchase, or charge endpoint is registered as an agent tool.
 
-When both shipping and tax are known, the simulation compares all-in totals with the target. If either is unknown, the simulation falls back to item price alone; the displayed estimated total stays null. This fallback does not establish that the eventual all-in amount is below target.
+The user submits one `target_total` and explicit `confirmed=true`. When both shipping and tax are known, the tools compare all-in totals with the target. If either is unknown, the tools use item price as a simulation comparison fallback while the displayed estimated total stays null; this does not establish that the eventual all-in amount is below target. A seller counter strictly below target is automatically accepted by the local adapter before control returns to the model. There is no separate maximum-price input.
 
-The current API permits only one active negotiation across the FastAPI process, which is stricter than one active negotiation per search. Negotiation state is not durable.
+The tool requires a fresh market review after two consecutive equal seller counters or materially slower concessions. A user question trips the SDK run immediately. `POST /resume` validates the selected reason-specific choice, updates the same in-memory state when needed, and starts a new bounded SDK run. A stop choice ends the run. The API permits one active negotiation across the FastAPI process. Negotiation state is not durable.
 
-When a run enters `awaiting_user`, React displays the reason and stop/restart guidance. There is no endpoint to submit a reason-specific approval or resume that run.
+Negotiation requires `OPENAI_API_KEY`; demo search does not. Missing-key and SDK failures return a safe user-visible error, preserve audit history, and send no further offer. Tests use a fake SDK model at the provider boundary and never make live OpenAI requests.
 
 ### Transaction
 
@@ -108,7 +109,7 @@ transaction/offer_api.py currently provides MockOfferApi, an in-memory, contract
 
 ## Process lifetime and persistence
 
-The API stores search sessions and negotiation runs in module-level Python dictionaries. A search_id is valid only in the process that created it. Negotiation events, transcripts, approvals, and run status are also in memory and are lost when the process restarts. FastAPI BackgroundTasks starts the local engine after the start response; there is no durable job queue, worker, or cross-process coordination.
+The API stores search sessions and negotiation runs in module-level Python dictionaries. A search_id is valid only in the process that created it. Negotiation events, transcripts, approvals, and run status are also in memory and are lost when the process restarts. FastAPI BackgroundTasks starts the SDK run after the start response; there is no durable job queue, worker, or cross-process coordination. Pausing and resuming also remain in process memory.
 
 The only current SQLite use is Search's no-match query store. It records the original text and image input, size, postal code, category, and remaining request filters for future retry support. No retry worker or twice-daily search job is implemented. The demo snapshot itself is a checked-in JSON file, not a database record.
 
@@ -119,8 +120,8 @@ The package layout reserves boundaries for future work:
 - Transaction may later own authorized live eBay offers and purchase-related operations.
 - Auth may later add user login and account state.
 - Durable SQLite persistence may later cover search sessions, negotiations, and audit history.
-- Background workers, notifications, autonomous search, and tool wrappers are roadmap items, not active runtime components.
-- The older tool-calling negotiation agent and its LLM helpers are not used by the active FastAPI negotiation route. No LLM chooses or authorizes current negotiation actions.
+- Background workers, notifications, and autonomous search are roadmap items, not active runtime components.
+- The legacy manual Responses API loop, deterministic negotiation engine/strategy, and seller-signal judge have been removed. The OpenAI Agents SDK agent is the active negotiation path; deterministic Python tools continue to enforce hard action limits.
 - Market Intelligence does not call OpenAI or another condition-review LLM.
 
 Keep these items labeled as planned until an implementation and API contract exist.

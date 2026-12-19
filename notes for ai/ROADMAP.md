@@ -2,42 +2,32 @@
 
 The project is developed in execution order. Each phase must have passing tests and a reviewable result before the next phase begins.
 
-## Negotiation agent rebuild status (reconciled 2026-12-17)
+## Negotiation agent rebuild status (2026-12-18)
 
-The detailed plan and recorded phase history for the current negotiation
-rebuild are in
+The current implementation plan is in
 [`NEGOTIATION_AGENT_PLAN.md`](NEGOTIATION_AGENT_PLAN.md). Its phase numbers are
-separate from the broader product phases below. It supersedes older agent
-requirements in this roadmap that describe a separate maximum budget or let an
-LLM direct offers. For current runtime behavior, use the implementation and
-tests as the source of truth, with `DECISIONS.md` recording current product
-behavior; dated plans and specs preserve their original requirements and
-verification history.
+separate from the broader product phases below. The active negotiation path
+uses the OpenAI Agents SDK. The previous manual Responses API agent,
+deterministic negotiation engine/strategy, and seller-signal judge have been
+removed. The model selects routine actions and offers; deterministic tools
+enforce target, availability, acceptance, approval, and offer-count rules.
 
-- Phase 0, reproduce and freeze the reported failures: complete. Equivalent
-  regression coverage now targets the active deterministic engine.
-- Phase 1, complete target-only state and deterministic policy: complete.
-- Phase 2, automatic local seller-model loop: complete, including the
-  ten-second injectable turn delay and fresh availability check before offers.
-- Phase 3, market-informed offer strategy: implemented; its pacing thresholds
-  remain provisional pending scenario evaluation.
-- Phase 4, constrained LLM assistance: deferred; the active path does not need
-  an LLM to choose or authorize actions.
-- Phase 5, API and UI integration: core target-only start/status/stop,
-  progress, history, and pause explanation are implemented. The phase remains
-  partial because reason-specific pause approval and resume controls are not
-  implemented. Broader asynchronous polling and seller-scenario evaluation
-  belongs to Phase 6.
-- Phase 6, scenario evaluation and strategy tuning: not started.
+- SDK service, market-inspection tool, local offer tool, guardrails, API wiring,
+  and API/UI reason-specific resume are implemented.
+- Scenario tests cover firm sellers, gradual concessions, repeated and slowing
+  counters, misleading claims, ambiguous pauses, unavailability, below-target
+  acceptance, five-offer exhaustion, stop during availability checks, and
+  user-action audit events.
+- Full verification passes: 129 backend tests, 9 frontend tests, and the
+  production frontend build. Scenario tests inject a fake SDK model, so they
+  validate tools and safety rules without measuring live model quality. Final
+  independent review found no open important issues; the feature branch is
+  being committed and pushed.
 
-The current flow takes one all-in target. When costs are known, it accepts a
-simulated seller counter only when its all-in total is strictly below that
-target. When shipping or tax is unknown, the local simulation compares the
-item price with the target and leaves the all-in total unavailable; this does
-not guarantee the eventual all-in price is below target. The local seller
-model uses a per-negotiation seed for gradual probabilistic responses. No live
-eBay offer, acceptance, purchase, or charge is made. The active API permits
-only one negotiation at a time across the process.
+Frozen demo search needs no eBay credentials. Agent negotiation requires
+`OPENAI_API_KEY`; live search additionally requires eBay application
+credentials. Negotiation runs use only `MockOfferApi` and the local seller, so
+no live eBay offer, acceptance, purchase, or charge is made.
 
 ## Local search demo mode (2026-12-17)
 
@@ -177,11 +167,10 @@ Analyze active search listings deterministically and produce understandable mark
 
 Status: Implemented for the current local dashboard. It connects to FastAPI,
 shows search results, market summary and histogram, scores, flags, filters,
-sorting, and negotiation progress/history. The UI always submits an image
-(uploaded or bundled), so text-only search is available through the API but
-not exposed as a UI-only input path. The current pause UI explains
-`awaiting_user` and offers stop/restart guidance; reason-specific approval and
-resume controls remain unfinished.
+sorting, and negotiation progress/history. It displays reason-specific agent
+pause choices and resumes the same in-memory run through a new SDK call. The UI
+always submits an image (uploaded or bundled), so text-only search is
+available through the API but not exposed as a UI-only input path.
 
 ### Goal
 
@@ -194,7 +183,7 @@ Make the deterministic search and market-intelligence flow fully clickable.
 - Display the interpreted query, active listings, price distribution, scores, and warnings.
 - Add no-match and weak-match states.
 - Add the negotiation start screen and single all-in target prompt.
-- Display negotiation progress, with decision details and offer history available on demand. Buyer policy and strategy are deterministic; seller replies use the seeded probabilistic mock model.
+- Display negotiation progress, with decision details and offer history available on demand. The SDK agent chooses routine actions and offers; deterministic tools enforce limits. Seller replies use the seeded probabilistic mock model.
 
 ### Exit criteria
 
@@ -204,8 +193,9 @@ Make the deterministic search and market-intelligence flow fully clickable.
 
 ## Phase 2 — Tool wrappers
 
-Status: Not implemented. The active API and negotiation engine call the
-in-process Python modules directly; there is no validated tool-wrapper layer.
+Status: Negotiation wrappers are implemented as validated OpenAI Agents SDK
+tools. Search, Market Intelligence, and Transaction do not yet expose general
+agent tool wrappers; the live Transaction boundary remains deferred.
 
 ### Goal
 
@@ -225,12 +215,11 @@ Expose approved service capabilities through validated agent tools.
 
 ## Phase 3 — Negotiation service
 
-Status: Implemented as an in-process deterministic negotiation engine, policy,
-and market-aware strategy integrated with the local MockOfferApi and seeded
-probabilistic mock seller.
+Status: Implemented as an in-process OpenAI Agents SDK agent with deterministic
+tool guardrails, the local MockOfferApi, and the seeded probabilistic mock
+seller.
 There is no separate deployed Negotiate service or live Transaction adapter.
-The API currently allows one active run across the process; the product
-decision remains one active negotiation per search.
+The API allows one active negotiation across the process.
 
 ### Goal
 
@@ -251,8 +240,9 @@ Create the Negotiate service around the existing negotiation prototype.
 
 ## Phase 4 — Connect the negotiation agent to tools
 
-Status: Not implemented. The older tool-calling agent is retained as a
-prototype and is not used by the active HTTP/UI flow.
+Status: Implemented for the local negotiation tools. The active agent is the
+OpenAI Agents SDK service; the older manual Responses API prototype has been
+removed.
 
 ### Goal
 
@@ -272,9 +262,11 @@ Connect the negotiation agent to validated tools without weakening deterministic
 
 ## Phase 5 — Negotiation evaluations
 
-Status: Not started as a repeatable scenario-evaluation phase. Unit and API
-tests cover core seller, policy, strategy, and integration behavior, but the
-scenario comparisons and tuning report below have not been produced.
+Status: Scenario coverage has been added for core agent decisions and safety
+boundaries. The full backend/frontend suites and production build pass using
+offline fake SDK models. These tests do not measure live model decision
+quality; a credentialed behavior evaluation remains before relying on model
+quality beyond the deterministic tool boundaries.
 
 ### Goal
 

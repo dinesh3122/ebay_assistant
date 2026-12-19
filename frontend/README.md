@@ -15,19 +15,23 @@ image, size, or ZIP, and the results page shows the snapshot's captured query
 and ZIP. Listing photos may load from eBay's public image CDN. Live mode uses
 the eBay Browse service.
 
-The frontend renders the listing and market data returned by the API. For
-negotiation, the user enters and confirms one target total. The deterministic
-policy and strategy run against the seeded probabilistic local mock seller and
-make no live eBay offer, acceptance, purchase, or charge. With known shipping and tax, it accepts a
-counter only when its all-in total is strictly below the target. If either cost
-is unknown, it compares item price with the target and keeps the all-in total
-unavailable; this fallback does not guarantee the eventual all-in total is
-below target. The API accepts negotiation starts only for listings with the
-`BEST_OFFER` buying option and permits one active negotiation across the
-running API instance.
+The frontend renders listing and market data returned by the API. For
+negotiation, the user enters and confirms one target total. The OpenAI Agents
+SDK agent chooses routine actions and offer prices against the seeded
+probabilistic local seller; deterministic Python tools enforce the target,
+availability, authorization, and five-offer limit. The mock Offer API makes no
+live eBay offer, acceptance, purchase, or charge. With known shipping and tax,
+the agent accepts a seller counter only when its all-in total is strictly below
+the target. If either cost is unknown, the simulation compares item price with
+the target and keeps the all-in total unavailable; this fallback does not
+guarantee the eventual all-in total is below target. Negotiation requires
+`OPENAI_API_KEY`; demo search itself does not. The API accepts negotiation
+starts only for listings with the `BEST_OFFER` buying option and permits one
+active negotiation across the running API instance.
+
 Decision details, the nested decision trace, and offer history start collapsed.
-If a run pauses for user attention, the UI explains the reason and directs the
-user to stop and restart; a reason-specific resume action is not implemented.
+If the agent pauses, the UI shows only the choices allowed for that reason.
+Resuming starts a fresh bounded SDK run with the same negotiation state.
 
 ## Run locally
 

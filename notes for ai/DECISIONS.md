@@ -22,19 +22,23 @@
 - The local seller-model counter is accepted automatically only when its all-in total is strictly below target, or, when costs are unknown, its item price is strictly below target. A counter equal to the comparison target is not accepted.
 - Unknown shipping or tax remains unknown and is never represented as zero. The local simulation uses item price as a fallback comparison so it can proceed, while the UI keeps the all-in total unavailable; this fallback does not guarantee the eventual all-in price is below target.
 - Initial listing types: Buy It Now and Make Offer.
-- One active negotiation per search.
+- One active negotiation across the API process.
 - Maximum of five buyer offers.
 - Starting negotiation authorizes only the local simulated offer loop and simulated acceptance below target. It does not call live eBay offer or acceptance APIs and does not authorize a purchase or charge.
-- The existing seller model is sufficient for negotiation evaluation; an LLM seller simulator is not needed.
+- The existing probabilistic mock seller is sufficient for negotiation evaluation; an LLM seller simulator is not needed.
+- The buyer-side negotiator uses the OpenAI Agents SDK (`Agent` and `Runner`) as an autonomous agent. It chooses routine actions and item-price offers through validated tools; deterministic Python guardrails enforce target, current seller price, approval, availability, acceptance, and offer-count rules.
+- Negotiation must inspect the provided Market Intelligence evidence before the first offer. Repeated same-price seller counters and materially slower concessions require a fresh market review before the next offer.
+- The OpenAI key is required only for the LLM negotiation flow. Frozen demo search needs no eBay or OpenAI credentials; live search additionally requires eBay application credentials.
+- An agent question ends the current SDK run. The UI displays only reason-specific choices, and resume starts a fresh bounded SDK run with the same in-memory state.
 - The local seller simulation uses one gradual profile with a private reservation price capped at the listing ask, since the ask itself is an available purchase price. It accepts at or above that effective reservation, has a 20% acceptance chance from 95% up to (but not including) the reservation, and otherwise counters except for a decline chance that grows from 1% by 1.5 percentage points per prior seller response up to 8%. The first counter repeats the listing ask; later counters move 10–20% of the remaining gap toward the reservation. Monetary thresholds use cents. Each API run seeds this behavior from its negotiation ID so a run can be replayed.
 - The seller model should mirror the eBay offer/counter/accept/reject state and response shapes closely enough that the Transaction service can later swap in the real eBay adapter.
 - The API should accept any eBay category; initial automated tests will focus on jackets.
 - Saved, sanitized API fixtures are allowed for repeatable tests.
 - Kōbō Labs' garment-measurements dataset is the initial size-reference source. Its MIT license and provenance were reviewed; the initial implementation uses its women's and men's tops conversion baseline and preserves original seller sizes.
 - `EBAY_DEMO_MODE=true` selects a frozen 40-listing saved eBay Browse snapshot and requires no eBay credentials or eBay API calls. The browser may load saved listing photos from eBay's public image CDN. The API discloses the captured query and ZIP; submitted search fields do not change the fixture results.
-- `EBAY_DEMO_MODE=false` selects the existing live Browse service and requires eBay application credentials. Demo mode switches the listing and availability source; Market Intelligence analyzes whichever listings that source returns. Negotiation uses the same deterministic policy/strategy and seeded probabilistic mock seller in either mode.
+- `EBAY_DEMO_MODE=false` selects the existing live Browse service and requires eBay application credentials. Demo mode switches the listing and availability source; Market Intelligence analyzes whichever listings that source returns. Negotiation uses the same OpenAI Agents SDK and seeded probabilistic mock seller in either mode.
 
-## Current implementation notes (2026-12-17)
+## Current implementation notes (2026-12-18)
 
 These notes describe the active code path and distinguish it from the product
 decisions above:
@@ -59,14 +63,14 @@ decisions above:
   refreshed to confirm current availability. Controlled filter relaxation and
   scheduled no-match searches are not implemented.
 - Interactive search sessions and negotiation runs are held in process memory.
-  The API currently permits one active negotiation across the running process,
-  which is stricter than the confirmed one-active-negotiation-per-search
-  product rule. The API rejects a second start with HTTP 409, but there is no
-  dedicated regression test for that conflict yet.
-- The negotiation UI explains an `awaiting_user` pause and directs the user to
-  stop and restart after reviewing the listing. There is no API/UI action to
-  resume with reason-specific approval choices yet.
-- If either shipping or tax is unknown, the active negotiation policy compares
+  The API permits one active negotiation across the running process and
+  rejects a second start with HTTP 409.
+- The OpenAI Agents SDK agent is the active FastAPI negotiation path. Tests
+  inject a fake SDK model and never call OpenAI. Missing-key, model, tool, and
+  turn-limit failures fail closed and send no later offer.
+- The negotiation UI exposes reason-specific resume choices. Resume validates
+  the selected choice, then starts a new bounded run over the same state.
+- If either shipping or tax is unknown, the active negotiation tools compare
   item price with the target and leaves the all-in total unavailable. An
   under-target item price therefore does not establish that the eventual
   all-in total is below target.

@@ -67,7 +67,7 @@ original acceptance criteria and verification record.
 - `_demo_mode_enabled() -> bool` reads `EBAY_DEMO_MODE`, treating `1`, `true`, `yes`, and `on` case-insensitively as enabled; absent or false values select live mode.
 - `_services()` returns `DemoSearchService` plus the existing deterministic `MarketIntelligenceService` in demo mode, before calling `EbayAuthConfig.from_env`, constructing `EbayClient`, or building matching providers.
 - `/api/search` adds `data_mode` (`demo` or `live`) and, only in demo mode, `demo_snapshot` with `id`, `retrieved_at`, `fixed_query`, and `postal_code_context`.
-- Demo search sessions store the snapshot's postal context. The existing negotiation route obtains the same `DemoSearchService` through `_services()`, so its availability callback reads the fixture while `DeterministicNegotiationEngine` remains unchanged.
+- At the time of this plan, demo negotiations used the then-current deterministic engine. The 2026-12-18 Agents SDK rebuild replaced that engine; the current implementation is documented in `notes for ai/NEGOTIATION_AGENT_PLAN.md`. Demo search sessions still store the snapshot's postal context, and the availability callback reads the fixture through the same `DemoSearchService`.
 
 - [x] **Step 1: Add failing API tests**
   - `test_demo_services_do_not_require_ebay_credentials_or_build_live_dependencies`: enable demo mode, remove eBay key variables, and replace auth/client/matching constructors with fail-fast stubs; assert service construction and a 40-listing search succeed.

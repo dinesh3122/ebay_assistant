@@ -83,23 +83,21 @@ have these limits and behaviors:
   analyzes the saved snapshot and does not retrieve more listings; its records
   are not refreshed to confirm current availability. The service reports when
   data is insufficient. Controlled filter relaxation is not implemented.
-- Negotiation uses the local deterministic engine and seeded probabilistic
-  mock seller in both
-  search modes. The user confirms one target before the local run; no live eBay
-  offer, acceptance, purchase, or charge is made. When either shipping or tax
-  is unknown, policy compares item price with the target and keeps the all-in
-  total unavailable, so that fallback does not prove the eventual total is
-  under target. The engine caps buyer offers at five and checks availability
-  before each offer. The API starts negotiations only for listings with the
-  `BEST_OFFER` buying option; the mock seller supports accept, counter, and
-  decline responses, but not seller questions. Demo availability comes from the
-  saved snapshot; live availability is re-fetched through Browse. The API
-  currently allows one active negotiation across the running process, rather
-  than one per search.
-- If the negotiation reaches `awaiting_user`, the UI explains the pause and
-  tells the user to stop and review the listing or search before starting
-  again. There is not yet an API or UI flow for reason-specific approval and
-  resuming the same negotiation.
+- Negotiation uses an autonomous OpenAI Agents SDK agent and seeded
+  probabilistic mock seller in both search modes. Deterministic tool guardrails
+  cap buyer offers at five, validate every offer, accept only simulated seller
+  counters strictly below target, and check availability immediately before
+  each offer. The user confirms one target before the local run; no live eBay
+  offer, acceptance, purchase, or charge is made. If shipping or tax is
+  unknown, tools compare item price with the target and keep the all-in total
+  unavailable, so that fallback does not prove the eventual total is under
+  target. The API starts negotiations only for listings with the `BEST_OFFER`
+  buying option. Demo availability comes from the saved snapshot; live
+  availability is re-fetched through Browse. The API permits one active
+  negotiation across the running process.
+- If the SDK agent reaches `awaiting_user`, the UI shows choices for that
+  specific question. The API validates the choice and resumes with a fresh
+  bounded SDK run using the same in-memory negotiation state.
 - Search sessions and negotiation runs are held in API process memory. SQLite
   remains the selected persistence direction, but these active flows do not
   currently persist their state there.

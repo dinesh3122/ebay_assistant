@@ -200,7 +200,7 @@ POST /api/negotiations requires this target-only payload. Extra fields are rejec
 
 target_total must be greater than zero and no more than 1,000,000. confirmed must be true or the route rejects the request. The listing must belong to the in-memory search session and include BEST_OFFER in its buying_options.
 
-The confirmation authorizes only simulated buyer offers and simulated acceptance of a seller counter below the applicable comparison target. The route constructs MockOfferApi and MockSellerModel; it does not call eBay offer, acceptance, purchase, or payment APIs. The FastAPI process allows one active negotiation globally, not one per search. The conflict returns HTTP 409; the current API test suite has no dedicated regression test for this concurrency guard.
+The confirmation authorizes only simulated buyer offers and simulated acceptance of a seller counter below the applicable comparison target. The route constructs MockOfferApi and MockSellerModel; it does not call eBay offer, acceptance, purchase, or payment APIs. The FastAPI process allows one active negotiation globally, not one per search. A second active start returns HTTP 409; the API tests cover attempts to start across different search sessions.
 
 ### Negotiation status response
 
@@ -229,19 +229,25 @@ GET /api/negotiations/{negotiation_id} and POST /api/negotiations/{negotiation_i
   "latest_buyer_offer": null,
   "market_evidence": null,
   "offer_history": [],
+  "pending_question": null,
   "trace": []
 }
 ~~~
 
-At initial start, `decision_evidence` contains the target and current seller item price, and `trace` contains the local-simulation authorization event; those values are abbreviated as empty arrays in this shape-only example. The response also includes a `market_evidence` object when a market distribution is available. `status` is running, completed, awaiting_user, stopped, or error. `state` repeats the latest decision action (continue, ask_user, accept, or stop); it is not a separate negotiation-state enum. Each `offer_history` item contains offer_id, actor, price, estimated_total, currency, message, created_at, and status. `estimated_total` is null if shipping or tax is unknown. Each trace entry contains actor, event_type, message, created_at, and evidence.
+At initial start, `decision_evidence` contains the target and current seller item price, and `trace` contains the local-simulation authorization event; those values are abbreviated as empty arrays in this shape-only example. The response also includes a `market_evidence` object when a market distribution is available. `status` is running, completed, awaiting_user, stopped, or error. `state` repeats the latest decision action (continue, ask_user, accept, or stop); it is not a separate negotiation-state enum. Each `offer_history` item contains offer_id, actor, price, estimated_total, currency, message, created_at, and status. `estimated_total` is null if shipping or tax is unknown. While status is `awaiting_user`, `pending_question` contains the pause reason, recommendation, optional proposed price, and the allowed choices. Each trace entry contains actor, event_type, message, created_at, and evidence.
 
-Internal negotiation state uses Money, CostEstimate, ListingFacts, NegotiationContext, OfferEvent, and NegotiationAuditEvent. The five-offer limit and target/currency checks are enforced by deterministic code. Live availability is fetched again before every offer; demo availability is checked against the snapshot.
+Internal negotiation state uses Money, CostEstimate, ListingFacts, NegotiationContext, OfferEvent, and NegotiationAuditEvent. The five-offer limit, one-active-run process limit, and target/currency checks are enforced by deterministic code. Live availability is fetched again before every offer; demo availability is checked against the snapshot.
 
 If both shipping and tax are known, the buyer offer and seller counter are compared using item price plus those costs. If either cost is unknown, the local simulation uses item price alone for target comparison and leaves estimated_total null. This fallback can continue the simulation but does not prove the eventual all-in price is below the target. Buyer offers must also remain below the current seller item price. Seller counters are automatically accepted only when the applicable comparison amount is strictly below target.
 
-Starting a negotiation runs the engine through FastAPI BackgroundTasks. The state and transcript remain in process memory; this is not a durable job or persisted audit log.
+Starting or resuming a negotiation runs the bounded Agents SDK service through FastAPI BackgroundTasks. The state and transcript remain in process memory; this is not a durable job or persisted audit log.
 
-There is no endpoint to resume an `awaiting_user` run or record a reason-specific approval. The current React UI explains the pause and directs the user to stop/restart after reviewing the listing.
+POST `/api/negotiations/{negotiation_id}/resume` accepts only a choice listed in the current `pending_question`. A changed target is required for `change_target`. Valid resume choices clear the pending question and start a fresh bounded SDK run using the same in-memory state; `stop` ends the simulation. POST `/api/negotiations/{negotiation_id}/stop` stops an active or paused local simulation.
+
+The ordered trace records the user's local-simulation authorization, each
+reason-specific resume choice, any target change, and a user stop. It also
+records agent actions and tool guardrail decisions; it does not expose hidden
+model chain-of-thought.
 
 ## Error behavior
 
@@ -258,7 +264,7 @@ The following schemas from earlier design drafts are not current HTTP response c
 - Auth connection/session objects containing user identity, scopes, and refresh-token state
 - Separate MarketRecord and model-generated ConditionFinding records
 - A generic approval object or AWAITING_USER_APPROVAL negotiation state enum
-- An API action to record a reason-specific pause approval and resume the same run
+- Durable negotiation state that survives API process restarts
 - Transaction requests that send live offers, accept eBay offers, or create purchases
 - A standardized API error object with error_id and raw_reference
 - Generic fixture metadata records
