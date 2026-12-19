@@ -3,9 +3,9 @@
 Status: The legacy negotiation engine, strategy selector, and manual Responses
 API loop have been removed. The OpenAI Agents SDK replacement, pause/resume
 flow, scenario coverage, and documentation are implemented. Full tests and
-build pass; final independent review found no open important issues. Phase
-commits and feature-branch push remain. This plan covers the local seller
-simulation; it does not authorize real eBay offers or purchases.
+build pass; final independent review found no open important issues. The
+implementation commits are pushed to the feature branch. This plan covers the
+local seller simulation; it does not authorize real eBay offers or purchases.
 
 ## Goal
 

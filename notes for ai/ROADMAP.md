@@ -21,8 +21,8 @@ enforce target, availability, acceptance, approval, and offer-count rules.
 - Full verification passes: 129 backend tests, 9 frontend tests, and the
   production frontend build. Scenario tests inject a fake SDK model, so they
   validate tools and safety rules without measuring live model quality. Final
-  independent review found no open important issues; the feature branch is
-  being committed and pushed.
+  independent review found no open important issues; the completed commits are
+  pushed to the feature branch.
 
 Frozen demo search needs no eBay credentials. Agent negotiation requires
 `OPENAI_API_KEY`; live search additionally requires eBay application

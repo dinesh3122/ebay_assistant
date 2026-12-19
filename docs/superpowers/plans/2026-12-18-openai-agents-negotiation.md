@@ -100,4 +100,4 @@
 - [x] **Step 5: Run the full backend suite: `PYTHONPATH=.. python -m pytest tests -q -p no:cacheprovider`. Expected: all tests pass without live OpenAI/eBay calls.**
 - [x] **Step 6: Run frontend verification: `npm test -- --run && npm run build` from `frontend/`. Expected: tests pass and the Vite production build succeeds.**
 - [x] **Step 7: Run `git diff --check`, inspect every changed file, confirm no secret or `frontend/package-lock.json` churn is included, then commit:** `test(negotiate): evaluate guarded autonomous agent scenarios`.
-- [ ] **Step 8: Push the completed phase commits to the current feature branch; do not merge to `main` unless separately requested.**
+- [x] **Step 8: Push the completed phase commits to the current feature branch; do not merge to `main` unless separately requested.**
